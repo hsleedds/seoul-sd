@@ -3,6 +3,7 @@ import { ICON } from './icons.js';
 import { parseKakao } from './kakao.js';
 import { readZip, isZip } from './unzip.js';
 import { readTakenAt } from './util.js';
+import { makeZip } from './zip.js';
 
 const DEMO = !firebaseConfig;
 const app = document.getElementById('app');
@@ -321,6 +322,7 @@ function startData() {
   subscribeMessages();
   subs.members = api.watchMembers((list) => {
     state.members = list;
+    checkBirthdays();
     if (!shell) return;
     if (state.view === 'members' || state.view === 'calendar') renderView();
     else if (state.view === 'chat') renderMessages();
@@ -550,8 +552,10 @@ function renderChat(m) {
     mic,
     h('button', { type: 'submit', class: 'send', 'aria-label': '보내기', onmousedown: (e) => e.preventDefault() }, ic('send')));
   const noticeBar = h('div', { class: 'notice-bar', id: 'noticeBar' });
-  m.append(h('div', { class: 'chat' }, noticeBar, list, h('div', { class: 'composer-wrap' }, mentionBox, replyBar, form)));
+  const memoBar = h('div', { class: 'memo-bar', id: 'memoBar' });
+  m.append(h('div', { class: 'chat' }, noticeBar, memoBar, list, h('div', { class: 'composer-wrap' }, mentionBox, replyBar, form)));
   renderNotice();
+  renderMemoBar();
   setReply(chat.replyTo);
   renderMessages(true);
 }
@@ -835,7 +839,7 @@ function markRead() {
   readTimer = setTimeout(() => { api.updateMember(me.id, { lastRead: readPending }).catch((e) => console.warn(e)); }, 1200);
 }
 function unreadCount(msg, author) {
-  if (msg.imported) return 0;
+  if (msg.imported || msg.type === 'system') return 0;
   return state.members.filter((u) => u.status === 'approved' && u.id !== author && u.id !== me.id && !((u.lastRead || 0) >= (msg.createdAt || 0))).length;
 }
 function renderMessages(forceBottom) {
@@ -863,6 +867,9 @@ function renderMessages(forceBottom) {
     const d = new Date(ts);
     const k = dayKey(d);
     if (k !== lastDay) { list.append(h('div', { class: 'day' }, h('span', {}, fmtDay(d)))); lastDay = k; lastUid = ''; }
+    if (msg.type === 'system') {
+      list.append(systemCard(msg)); lastUid = ''; return;
+    }
     const author = authorOf(msg);
     const mine = author === me.id;
     const cont = author === lastUid && ts - lastTs < 5 * 60e3;
@@ -966,8 +973,12 @@ function renderFolders(m) {
       h('div', { class: 'f-name' }, f.name),
       h('div', { class: 'f-count' }, `사진 ${f.count || 0}장`)));
   }
+  const memo = memoryFolders();
   m.append(h('div', { class: 'pad' },
     h('div', { class: 'sec-head' }, h('h2', {}, '사진첩'), h('button', { class: 'btn-ghost', onclick: newFolder }, '새 폴더')),
+    memo.length ? h('button', { class: 'memo-card', onclick: openMemories },
+      h('div', { class: 'mc-covers' }, ...memo.slice(0, 3).map((f) => f.cover ? h('img', { src: f.cover, alt: '' }) : null)),
+      h('div', { class: 'mc-text' }, h('b', {}, '📅 ○년 전 오늘'.replace('○', memo.map((f) => thisYear() - +f.dateKey.slice(0, 4)).join('·'))), h('span', { class: 'sub' }, '그날의 사진과 대화 보기'))) : null,
     h('button', { class: 'btn-primary', onclick: () => pickFile('image/*', uploadByDate, true) }, ic('plus'), `사진 올리기 · 날짜별 자동 정리`),
     h('div', { id: 'uprog' }),
     grid));
@@ -1023,7 +1034,7 @@ function renderFolder(m) {
     h('div', { class: 'folder-head' },
       h('button', { class: 'icon-btn', 'aria-label': '뒤로', onclick: closeFolder }, ic('back')),
       h('div', { class: 'fh-text' }, h('h2', { id: 'fhName' }, f.name), h('div', { class: 'sub', id: 'fhCount' }, `사진 ${f.count || 0}장 · ${f.owner || ''} 만듦`)),
-      canEditFolder(f) ? h('button', { class: 'icon-btn', 'aria-label': '폴더 메뉴', onclick: () => folderMenu(f) }, ic('more')) : null),
+      h('button', { class: 'icon-btn', 'aria-label': '폴더 메뉴', onclick: () => folderMenu(f) }, ic('more'))),
     h('button', { class: 'btn-primary', onclick: () => input.click() }, ic('plus'), `사진 올리기 (한 번에 ${MAX_PHOTOS}장까지)`),
     input,
     h('div', { id: 'uprog' }),
@@ -1068,13 +1079,150 @@ async function upload(f, files) {
   toast(fail ? `${files.length - fail}장 올림 · ${fail}장 실패` : `사진 ${files.length}장을 올렸습니다`);
 }
 function folderMenu(f) {
+  const edit = canEditFolder(f);
+  const canShare = !!(navigator.canShare && navigator.canShare({ files: [new File([new Blob(['x'], { type: 'image/jpeg' })], 'a.jpg', { type: 'image/jpeg' })] }));
   sheet(f.name, [
-    { label: '이름 바꾸기', run: async () => { const v = await dialog('폴더 이름 바꾸기', [{ value: f.name, max: 30, check: need('폴더 이름을 입력해 주세요') }]); if (v) api.renameFolder(f.id, v[0]).catch((e) => toast(errMsg(e))); } },
-    { label: '폴더 삭제', danger: true, run: async () => {
+    canShare ? { label: `사진 ${f.count || 0}장 폰에 저장`, run: () => downloadFolder(f, 'share') } : null,
+    { label: `압축파일(zip)로 모두 받기`, run: () => downloadFolder(f, 'zip') },
+    edit ? { label: '이름 바꾸기', run: async () => { const v = await dialog('폴더 이름 바꾸기', [{ value: f.name, max: 30, check: need('폴더 이름을 입력해 주세요') }]); if (v) api.renameFolder(f.id, v[0]).catch((e) => toast(errMsg(e))); } } : null,
+    !edit ? null : { label: '폴더 삭제', danger: true, run: async () => {
       if (!(await ask(`"${f.name}" 폴더와 안의 사진 ${f.count || 0}장을 모두 삭제할까요?\n되돌릴 수 없습니다.`, '삭제'))) return;
       try { await api.deleteFolder(f); toast('폴더를 삭제했습니다'); closeFolder(); } catch (e) { toast(errMsg(e)); }
     } },
   ]);
+}
+
+/* ───────── 폴더 사진 내려받기 ───────── */
+async function downloadFolder(f, mode) {
+  let list;
+  try { list = await api.getPhotos(f.id); } catch (e) { toast(errMsg(e)); return; }
+  if (!list.length) { toast('사진이 없습니다'); return; }
+  const t = h('div', { class: 'toast' }, `사진 모으는 중… 0 / ${list.length}`);
+  document.querySelector('.toast')?.remove(); document.body.append(t);
+  const files = []; let fail = 0;
+  await keepAwake(true);
+  try {
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      try {
+        const res = await fetch(p.url);
+        if (!res.ok) throw new Error(res.status);
+        const blob = await res.blob();
+        const d = new Date(p.createdAt || Date.now());
+        const nm = `${f.name.replace(/[\\/:*?"<>|]/g, '')}_${String(i + 1).padStart(3, '0')}.jpg`;
+        files.push({ name: nm, blob, date: d });
+      } catch (e) { console.error(e); fail++; }
+      t.textContent = `사진 모으는 중… ${i + 1} / ${list.length}`;
+    }
+  } finally { keepAwake(false); }
+  t.remove();
+  if (!files.length) {
+    ask('사진을 내려받지 못했습니다.\n관리자가 사진 저장소의 "내려받기 허용(CORS)" 설정을 한 번 해야 합니다.');
+    return;
+  }
+  if (mode === 'share') {
+    const fl = files.map((x) => new File([x.blob], x.name, { type: 'image/jpeg' }));
+    try { await navigator.share({ files: fl, title: f.name }); return; }
+    catch (e) { if (e.name === 'AbortError') return; console.warn(e); }
+  }
+  const zipped = makeZip(await Promise.all(files.map(async (x) => ({ name: x.name, data: new Uint8Array(await x.blob.arrayBuffer()), date: x.date }))));
+  const a = h('a', { href: URL.createObjectURL(zipped), download: `${f.name}.zip` });
+  document.body.append(a); a.click(); a.remove();
+  toast(fail ? `${files.length}장 받음 · ${fail}장 실패` : `사진 ${files.length}장을 압축파일로 받았습니다`);
+}
+
+/* ───────── 생일 자동 축하 ───────── */
+let bdayChecked = '';
+async function checkBirthdays() {
+  const now = new Date();
+  const key = ymd(now);
+  if (bdayChecked === key || now.getHours() < 7 || !state.members.length) return;
+  bdayChecked = key;
+  for (const u of birthdaysFor(now.getFullYear(), now.getMonth() + 1, now.getDate())) {
+    try {
+      await api.postSystemOnce(me, `bday-${key}-${u.id}`, { kind: 'bday', target: u.id, text: `🎂 오늘은 ${u.name} 생일입니다! 다 같이 축하해 주세요` });
+    } catch (e) { console.warn(e); }
+  }
+}
+function systemCard(msg) {
+  const u = msg.target ? memberById(msg.target) : null;
+  if (msg.kind === 'bday') {
+    return h('div', { class: 'sys-card bday', 'data-mid': msg.id },
+      h('div', { class: 'sc-top' }, u ? avatar(u, 'lg') : null, h('div', { class: 'sc-cake' }, '🎂')),
+      h('div', { class: 'sc-text' }, msg.text),
+      u && u.id !== me.id ? h('button', { class: 'btn-sm', onclick: () => api.sendSticker(me, 'heehoon/bday', '생일 축하해', { mentions: [u.id] }).catch((e) => toast(errMsg(e))) }, '🎉 희모티콘으로 축하하기')
+        : u ? h('div', { class: 'sub' }, '생일 축하해요! 🎉') : null);
+  }
+  return h('div', { class: 'sys-card', 'data-mid': msg.id }, h('div', { class: 'sc-text' }, msg.text || ''));
+}
+
+/* ───────── ○년 전 오늘 ───────── */
+const thisYear = () => new Date().getFullYear();
+function memoryFolders() {
+  const mmdd = ymd(new Date()).slice(5);
+  return state.folders.filter((f) => f.dateKey && f.dateKey.slice(5) === mmdd && +f.dateKey.slice(0, 4) < thisYear() && (f.count || 0) > 0)
+    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+}
+let memoMsgs = null, memoKey = '';
+async function loadMemoryMessages() {
+  const key = ymd(new Date());
+  if (memoKey === key && memoMsgs) return memoMsgs;
+  memoKey = key;
+  const now = new Date(), out = [];
+  for (let y = thisYear() - 1; y >= 2015; y--) {
+    const a = new Date(y, now.getMonth(), now.getDate()).getTime();
+    try {
+      const list = (await api.messagesBetween(a, a + 864e5, 20)).filter((m) => m.type === 'text' && !m.media && m.text);
+      if (list.length) out.push({ y, list });
+    } catch (e) { console.warn(e); break; }
+  }
+  memoMsgs = out;
+  return out;
+}
+async function renderMemoBar() {
+  const bar = document.getElementById('memoBar');
+  if (!bar) return;
+  let seen = ''; try { seen = localStorage.getItem('sd_memo_seen') || ''; } catch (e) { /* 저장 불가 */ }
+  const key = ymd(new Date());
+  if (seen === key) return;
+  const msgs = await loadMemoryMessages();
+  const years = [...new Set([...memoryFolders().map((f) => +f.dateKey.slice(0, 4)), ...msgs.map((x) => x.y)])].sort((a, b) => b - a);
+  if (!years.length || !document.getElementById('memoBar')) return;
+  bar.innerHTML = '';
+  bar.classList.add('on');
+  bar.append(h('button', { class: 'mb-main', onclick: openMemories }, h('span', { class: 'mb-tag' }, '📅 추억'), h('span', {}, `${years.map((y) => thisYear() - y).join('·')}년 전 오늘, 우리는…`)),
+    h('button', { class: 'icon-btn', 'aria-label': '오늘은 그만 보기', onclick: () => { try { localStorage.setItem('sd_memo_seen', key); } catch (e) { /* 저장 불가 */ } bar.classList.remove('on'); } }, ic('close')));
+}
+async function openMemories() {
+  const body = h('div', { class: 'memo-body' }, h('div', { class: 'sub' }, '불러오는 중…'));
+  const close = () => ov.remove();
+  const now = new Date();
+  const ov = h('div', { class: 'search-ov' }, h('div', { class: 'search-top' }, h('button', { class: 'icon-btn', 'aria-label': '닫기', onclick: close }, ic('back')),
+    h('h2', { class: 'memo-title' }, `${now.getMonth() + 1}월 ${now.getDate()}일의 추억`)), body);
+  document.body.append(ov);
+  const msgs = await loadMemoryMessages();
+  const folders = memoryFolders();
+  const years = [...new Set([...folders.map((f) => +f.dateKey.slice(0, 4)), ...msgs.map((x) => x.y)])].sort((a, b) => b - a);
+  body.innerHTML = '';
+  if (!years.length) { body.append(h('div', { class: 'empty' }, h('p', {}, '이 날의 추억이 아직 없습니다'))); return; }
+  for (const y of years) {
+    const sec = h('div', { class: 'memo-year' }, h('h3', {}, `${thisYear() - y}년 전 · ${y}년`));
+    const f = folders.find((x) => +x.dateKey.slice(0, 4) === y);
+    if (f) {
+      const grid = h('div', { class: 'memo-photos' });
+      sec.append(grid);
+      api.getPhotos(f.id).then((ps) => {
+        ps.forEach((p, i) => grid.append(h('button', { class: 'cell', onclick: () => openViewer(ps, i) }, h('img', { src: p.thumb || p.url, alt: '', loading: 'lazy' }))));
+      }).catch(() => {});
+      sec.append(h('button', { class: 'btn-ghost', onclick: () => { close(); setView('photos'); openFolder(f); } }, `폴더 열기 · 사진 ${f.count}장`));
+    }
+    const m = msgs.find((x) => x.y === y);
+    if (m) {
+      sec.append(h('div', { class: 'memo-msgs' }, ...m.list.slice(0, 12).map((x) => h('div', { class: 'memo-msg' },
+        h('b', {}, memberById(authorOf(x))?.name || x.name), h('span', {}, x.text), h('time', {}, fmtTime(new Date(x.createdAt)))))));
+    }
+    body.append(sec);
+  }
 }
 
 /* ───────── 일정 (달력) ───────── */

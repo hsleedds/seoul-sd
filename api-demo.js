@@ -61,6 +61,14 @@ export async function createApi() {
   };
   let notice = null;
   let ledgerStart = null; const ledger = [];
+  { const t = new Date(now); const p2 = (n) => String(n).padStart(2, '0');
+    const y2 = t.getFullYear() - 2, key = `${y2}-${p2(t.getMonth() + 1)}-${p2(t.getDate())}`, at = new Date(y2, t.getMonth(), t.getDate(), 20).getTime();
+    folders.push({ id: 'd-' + key, dateKey: key, name: `${y2}년 ${t.getMonth() + 1}월 ${t.getDate()}일`, uid: 'u2', owner: '김도윤', createdAt: at });
+    photos['d-' + key] = [ph('u2', '#6b3f3f', '#e0a96d', '그날의 회식', 0), ph('u3', '#2f4f6b', '#9cc3e0', '2차', 0)].map((p) => ({ ...p, createdAt: at }));
+    syncFolder(folders[folders.length - 1]);
+    messages.push({ id: 'old1', uid: 'u4', name: '최현우', type: 'text', text: '오늘 진짜 재밌었다 ㅋㅋ 다음엔 제주 가자', imported: true, createdAt: at + 3600e3 });
+    messages.push({ id: 'old2', uid: 'u2', name: '김도윤', type: 'text', text: '사진 내가 정리해서 올릴게', imported: true, createdAt: at + 3700e3 });
+    users.find(u => u.id === 'u3').birth = `1975-${p2(t.getMonth() + 1)}-${p2(t.getDate())}`; }
   const listeners = new Set();
   const emit = () => [...listeners].forEach(fn => fn());
   const watch = (fn) => { listeners.add(fn); setTimeout(fn, 0); return () => listeners.delete(fn); };
@@ -109,6 +117,9 @@ export async function createApi() {
       emit();
     },
     async deleteLedger(e) { const i = ledger.findIndex(x => x.id === e.id); if (i >= 0) ledger.splice(i, 1); emit(); },
+    async postSystemOnce(me, id, data) { if (messages.some(m => m.id === id)) return false; messages.push({ id, uid: me.id, name: 'SD', type: 'system', ...data, createdAt: Date.now() }); emit(); return true; },
+    async messagesBetween(a, b, max = 30) { return [...messages].filter(m => m.createdAt >= a && m.createdAt < b).sort((x, y) => x.createdAt - y.createdAt).slice(0, max); },
+    async getPhotos(fid) { return [...(photos[fid] || [])].sort((a, b) => a.createdAt - b.createdAt); },
     watchEvents(cb) { return watch(() => cb(events.map(e => ({ ...e })))); },
     async addEvent(me, data) { events.push({ id: newId(), ...data, uid: me.id, owner: me.name }); emit(); },
     async updateEvent(id, data) { Object.assign(events.find(e => e.id === id), data); emit(); },

@@ -466,3 +466,32 @@ select.field.sel.wide { width: 100%; margin-top: 10px; }
 .rc-pv + .btn-ghost { margin-top: 8px; }
 .tab-label { white-space: nowrap; }
 .bal-month span { white-space: nowrap; }
+
+/* 생일 카드 */
+.sys-card { margin: 16px auto 6px; max-width: 320px; text-align: center; background: linear-gradient(160deg, #fff7e6, #ffe6ee); border: 1px solid #f5d0dc; border-radius: 18px; padding: 16px 14px 14px; }
+.sc-top { position: relative; display: inline-block; }
+.sc-top .av { margin: 0 auto; }
+.sc-cake { position: absolute; right: -16px; bottom: -6px; font-size: 26px; }
+.sc-text { font-weight: 800; margin: 10px 0; font-size: calc(15px * var(--tz, 1)); line-height: 1.45; color: #7a2e46; }
+.sys-card .btn-sm { background: #e0567d; }
+/* 추억 */
+.memo-bar { display: none; align-items: center; gap: 4px; background: #fff9e8; border-bottom: 1px solid #f0e2b4; padding: 4px 6px 4px 12px; }
+.memo-bar.on { display: flex; }
+.mb-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; text-align: left; padding: 6px 0; font-size: calc(15px * var(--tz, 1)); }
+.mb-tag { flex: none; font-size: 12px; font-weight: 800; color: #8a5a00; background: #ffe7a3; border-radius: 6px; padding: 2px 7px; }
+.memo-card { width: 100%; display: flex; align-items: center; gap: 12px; text-align: left; background: #fff9e8; border: 1px solid #f0e2b4; border-radius: 16px; padding: 10px 12px; margin-bottom: 12px; }
+.mc-covers { display: flex; flex: none; }
+.mc-covers img { width: 46px; height: 46px; border-radius: 10px; object-fit: cover; border: 2px solid #fff; margin-left: -12px; }
+.mc-covers img:first-child { margin-left: 0; }
+.mc-text { display: flex; flex-direction: column; min-width: 0; }
+.memo-title { margin: 0; font-size: 18px; }
+.memo-body { flex: 1; overflow-y: auto; padding: 10px 14px 40px; }
+.memo-year { background: #fff; border-radius: 16px; padding: 12px 12px 14px; margin-top: 12px; }
+.memo-year h3 { margin: 0 0 10px; font-size: 16px; color: #8a5a00; }
+.memo-photos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; margin-bottom: 8px; }
+.memo-photos .cell { aspect-ratio: 1; }
+.memo-msgs { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.memo-msg { display: flex; gap: 8px; align-items: baseline; font-size: calc(14px * var(--tz, 1)); }
+.memo-msg b { flex: none; color: #4a5361; }
+.memo-msg span { flex: 1; min-width: 0; }
+.memo-msg time { flex: none; font-size: 11px; color: var(--sub); }
