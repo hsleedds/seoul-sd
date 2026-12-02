@@ -1,5 +1,6 @@
 import { GROUP_NAME, firebaseConfig } from './firebase-config.js';
 import { ICON } from './icons.js';
+import { parseKakao } from './kakao.js';
 
 const DEMO = !firebaseConfig;
 const app = document.getElementById('app');
@@ -10,7 +11,7 @@ let shell = null;
 let deferredPrompt = null;
 const _t = new Date();
 const state = { view: 'chat', messages: [], members: [], folders: [], openFolder: null, photos: [], events: [],
-  cal: { y: _t.getFullYear(), m: _t.getMonth(), sel: null } };
+  cal: { y: _t.getFullYear(), m: _t.getMonth(), sel: null }, msgLimit: 300 };
 const subs = { me: null, messages: null, members: null, folders: null, photos: null, events: null };
 let authUser = null;
 const DEFAULT_PW = '000000';
@@ -67,6 +68,8 @@ function avatar(u, size = '') {
   return h('div', { class: 'av ' + size, style: `background:${PALETTE[x % PALETTE.length]}` }, name.slice(-2));
 }
 const memberById = (id) => state.members.find((u) => u.id === id);
+// 카톡에서 가져온 메시지는 원래 보낸 사람(fromUid)을 작성자로 봄
+const authorOf = (m) => (m.imported ? (m.fromUid || 'kakao:' + (m.kakaoName || m.name)) : m.uid);
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const parseYmd = (k) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
 function fmtBirth(b) { if (!b) return ''; const [, m, d] = b.split('-').map(Number); return `생일 ${m}월 ${d}일`; }
@@ -240,9 +243,19 @@ function route() {
   if (!shell) { startData(); renderShell(); }
   else { updateBadges(); if (state.view === 'members' || state.view === 'calendar') renderView(); }
 }
+function subscribeMessages() {
+  unsub('messages');
+  subs.messages = api.watchMessages((list) => { state.messages = list; if (shell && state.view === 'chat') renderMessages(); updateBadges(); }, state.msgLimit);
+}
+function loadOlder() {
+  const list = document.getElementById('msgs');
+  if (list) list.dataset.anchor = String(list.scrollHeight - list.scrollTop);
+  state.msgLimit += 300;
+  subscribeMessages();
+}
 function stopData() { shell = null; ['messages', 'members', 'folders', 'photos', 'events'].forEach(unsub); }
 function startData() {
-  subs.messages = api.watchMessages((list) => { state.messages = list; if (shell && state.view === 'chat') renderMessages(); updateBadges(); });
+  subscribeMessages();
   subs.members = api.watchMembers((list) => {
     state.members = list;
     if (!shell) return;
@@ -386,7 +399,7 @@ function updateBadges() {
   if (state.view === 'chat' && document.visibilityState === 'visible' && last && (last.createdAt || 0) > seen) {
     seen = last.createdAt; localStorage.setItem('sd_seen', String(seen));
   }
-  setBadge('chat', state.view === 'chat' ? 0 : state.messages.filter((m) => m.uid !== me.id && (m.createdAt || 0) > seen).length);
+  setBadge('chat', state.view === 'chat' ? 0 : state.messages.filter((m) => authorOf(m) !== me.id && (m.createdAt || 0) > seen).length);
 }
 
 /* ───────── 채팅 ───────── */
@@ -422,12 +435,17 @@ function renderMessages(forceBottom) {
   const near = list.scrollHeight - list.scrollTop - list.clientHeight < 150;
   const prevLast = list.dataset.last || '';
   const lastMsg = state.messages[state.messages.length - 1];
-  const stick = forceBottom || near || (lastMsg && lastMsg.uid === me.id && lastMsg.id !== prevLast);
+  const anchor = list.dataset.anchor ? +list.dataset.anchor : null;
+  delete list.dataset.anchor;
+  const stick = anchor == null && (forceBottom || near || (lastMsg && authorOf(lastMsg) === me.id && lastMsg.id !== prevLast));
   list.dataset.last = lastMsg?.id || '';
   const keep = list.scrollTop;
   list.innerHTML = '';
   if (!state.messages.length) {
     list.append(h('div', { class: 'empty' }, h('div', { class: 'empty-ic' }, ic('chat')), h('p', {}, '아직 대화가 없습니다'), h('p', { class: 'sub' }, '첫 인사를 남겨 보세요')));
+  }
+  if (state.messages.length >= state.msgLimit) {
+    list.append(h('div', { class: 'older' }, h('button', { class: 'btn-ghost', onclick: loadOlder }, '이전 대화 더 보기')));
   }
   let lastDay = '', lastUid = '', lastTs = 0;
   const msgs = state.messages;
@@ -436,25 +454,27 @@ function renderMessages(forceBottom) {
     const d = new Date(ts);
     const k = dayKey(d);
     if (k !== lastDay) { list.append(h('div', { class: 'day' }, h('span', {}, fmtDay(d)))); lastDay = k; lastUid = ''; }
-    const mine = msg.uid === me.id;
-    const cont = msg.uid === lastUid && ts - lastTs < 5 * 60e3;
+    const author = authorOf(msg);
+    const mine = author === me.id;
+    const cont = author === lastUid && ts - lastTs < 5 * 60e3;
     const nx = msgs[idx + 1];
-    const showTime = !nx || nx.uid !== msg.uid || fmtTime(new Date(nx.createdAt || Date.now())) !== fmtTime(d) || dayKey(new Date(nx.createdAt || Date.now())) !== k;
-    lastUid = msg.uid; lastTs = ts;
+    const showTime = !nx || authorOf(nx) !== author || fmtTime(new Date(nx.createdAt || Date.now())) !== fmtTime(d) || dayKey(new Date(nx.createdAt || Date.now())) !== k;
+    lastUid = author; lastTs = ts;
     let bubble;
     if (msg.type === 'image') {
       const ratio = msg.w && msg.h ? `aspect-ratio:${msg.w}/${msg.h}` : '';
       bubble = h('button', { class: 'bubble img', onclick: () => openViewer([{ url: msg.url, name: msg.name, createdAt: msg.createdAt }], 0) },
         h('img', { src: msg.thumb || msg.url, alt: '사진', style: ratio, onload: () => { if (stick) list.scrollTop = list.scrollHeight; } }));
-    } else bubble = h('div', { class: 'bubble' }, msg.text);
+    } else if (msg.media) bubble = h('div', { class: 'bubble media' }, `[${msg.text}]`);
+    else bubble = h('div', { class: 'bubble' }, msg.text);
     onLongPress(bubble, () => msgActions(msg, mine));
     list.append(h('div', { class: 'row' + (mine ? ' mine' : '') + (cont ? ' cont' : '') },
-      !mine ? (cont ? h('div', { class: 'av sp' }) : avatar(memberById(msg.uid) || { name: msg.name })) : null,
+      !mine ? (cont ? h('div', { class: 'av sp' }) : avatar(memberById(author) || { name: msg.name })) : null,
       h('div', { class: 'col' },
-        !mine && !cont ? h('div', { class: 'who' }, memberById(msg.uid)?.name || msg.name) : null,
+        !mine && !cont ? h('div', { class: 'who' }, memberById(author)?.name || msg.name) : null,
         h('div', { class: 'line' }, bubble, showTime ? h('time', {}, fmtTime(d)) : null))));
   });
-  list.scrollTop = stick ? list.scrollHeight : keep;
+  list.scrollTop = anchor != null ? list.scrollHeight - anchor : stick ? list.scrollHeight : keep;
 }
 function msgActions(msg, mine) {
   sheet(null, [
@@ -704,8 +724,9 @@ function memberForm(u) {
   h('div', { class: 'dlg-act' }, h('button', { type: 'button', class: 'btn-ghost', onclick: close }, '취소'), btn)));
   document.body.append(ov);
 }
-function pickPhoto(cb) {
-  const f = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { const x = f.files[0]; f.remove(); if (x) cb(x); } });
+function pickPhoto(cb) { pickFile('image/*', cb); }
+function pickFile(accept, cb) {
+  const f = h('input', { type: 'file', accept, hidden: true, onchange: () => { const x = f.files[0]; f.remove(); if (x) cb(x); } });
   document.body.append(f); // 아이폰은 화면에 붙어 있는 입력칸만 열 수 있음
   f.click();
 }
@@ -733,9 +754,84 @@ function meMenu() {
       if (!v) return;
       try { await api.changePassword(v[0], v[1]); toast('비밀번호를 바꿨습니다'); } catch (e) { toast(errMsg(e)); }
     } },
+    me.role === 'admin' ? { label: '카카오톡 대화 가져오기', run: importKakao } : null,
     { label: '로그아웃', danger: true, run: async () => { if (await ask('로그아웃할까요?', '로그아웃')) api.signOut(); } },
   ]);
 }
+/* ───────── 카카오톡 대화 가져오기 (관리자) ───────── */
+const fmtYmd = (t) => { const d = new Date(t); return `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`; };
+function importKakao() {
+  pickFile('.txt,text/plain', async (file) => {
+    let parsed;
+    try { parsed = parseKakao(await file.text()); } catch (e) { console.error(e); toast('파일을 읽을 수 없습니다'); return; }
+    if (!parsed.messages.length) {
+      ask('카카오톡 대화 파일이 아닌 것 같습니다.\n카톡 채팅방 설정 → 대화 내용 내보내기 → "텍스트 메시지만 저장"으로 받은 파일을 골라 주세요.');
+      return;
+    }
+    kakaoDialog(parsed);
+  });
+}
+function guessMember(kname) {
+  const members = state.members.filter((u) => u.status === 'approved');
+  const base = kname.replace(/[\s\d]+$/, '').trim();
+  return members.find((u) => u.name === kname) || members.find((u) => u.name === base)
+    || members.find((u) => base && (base.startsWith(u.name) || u.name.startsWith(base))) || null;
+}
+function kakaoDialog({ messages, names }) {
+  const since = me.kakaoUntil || 0;
+  const todo = messages.filter((x) => x.ts > since);
+  const members = state.members.filter((u) => u.status === 'approved');
+  const selects = names.map(({ name, count }) => {
+    const g = guessMember(name);
+    const sel = h('select', { class: 'field light sel' },
+      h('option', { value: '' }, '멤버 아님'),
+      ...members.map((u) => h('option', { value: u.id }, u.name)));
+    sel.value = g ? g.id : '';
+    return { name, count, sel };
+  });
+  const bar = h('div', { class: 'bar-in' });
+  const progText = h('span', {}, '');
+  const prog = h('div', { class: 'prog', style: 'display:none' }, h('div', { class: 'prog-top' }, h('span', {}, '가져오는 중… 화면을 닫지 마세요'), progText), h('div', { class: 'bar' }, bar));
+  const err = h('div', { class: 'err dark' });
+  const btn = h('button', { type: 'submit', class: 'btn-sm' }, `${todo.length.toLocaleString()}개 가져오기`);
+  if (!todo.length) btn.disabled = true;
+  const close = () => ov.remove();
+  const ov = h('div', { class: 'overlay' }, h('form', {
+    class: 'dialog wide', novalidate: true, onsubmit: async (e) => {
+      e.preventDefault();
+      const map = Object.fromEntries(selects.map((s) => [s.name, s.sel.value]));
+      const items = todo.map((x) => {
+        const u = map[x.name] ? memberById(map[x.name]) : null;
+        return { ...x, fromUid: u ? u.id : null, displayName: u ? u.name : x.name };
+      });
+      btn.disabled = true; cancel.disabled = true; err.textContent = '';
+      prog.style.display = '';
+      try {
+        await api.importMessages(me, items, (d, t) => { progText.textContent = `${d.toLocaleString()} / ${t.toLocaleString()}`; bar.style.width = (d / t) * 100 + '%'; });
+        await api.updateMember(me.id, { kakaoUntil: items[items.length - 1].ts });
+        close();
+        toast(`카톡 대화 ${items.length.toLocaleString()}개를 가져왔습니다`);
+        state.msgLimit = 300; subscribeMessages();
+        setView('chat');
+      } catch (ex) {
+        console.error(ex);
+        err.textContent = ex.code === 'already' ? '이 대화는 이미 가져왔습니다.' : errMsg(ex);
+        btn.disabled = false; cancel.disabled = false; prog.style.display = 'none';
+      }
+    },
+  },
+  h('h3', {}, '카카오톡 대화 가져오기'),
+  h('p', { class: 'sub dl-note' }, `${fmtYmd(messages[0].ts)} ~ ${fmtYmd(messages[messages.length - 1].ts)} · 메시지 ${messages.length.toLocaleString()}개`),
+  since ? h('p', { class: 'sub dl-note' }, `지난번에 가져온 ${fmtYmd(since)} 이후의 새 메시지 ${todo.length.toLocaleString()}개만 가져옵니다.`) : null,
+  h('p', { class: 'sub dl-note' }, '카톡 이름을 앱 멤버와 짝지어 주세요. 사진·이모티콘은 [사진]처럼 글자로 표시됩니다.'),
+  h('div', { class: 'map-list' }, ...selects.map((s) => h('div', { class: 'map-row' },
+    h('div', { class: 'map-name' }, h('b', {}, s.name), h('span', { class: 'sub' }, ` ${s.count.toLocaleString()}개`)), s.sel))),
+  prog, err,
+  h('div', { class: 'dlg-act' }, h('button', { type: 'button', class: 'btn-ghost', onclick: close }, '취소'), btn)));
+  const cancel = ov.querySelector('.btn-ghost');
+  document.body.append(ov);
+}
+
 function installCard() {
   if (isStandalone()) return null;
   const ios = isIOS();

@@ -1,4 +1,5 @@
 import { prepareImage, newId } from './util.js';
+import { kakaoId, isMediaText } from './kakao.js';
 
 const V = '10.12.2';
 const B = `https://www.gstatic.com/firebasejs/${V}/`;
@@ -100,8 +101,8 @@ export async function createApi(cfg) {
     },
 
     // ── 채팅 ──
-    watchMessages(cb) {
-      const q = F.query(F.collection(db, 'messages'), F.orderBy('createdAt', 'desc'), F.limit(300));
+    watchMessages(cb, max = 300) {
+      const q = F.query(F.collection(db, 'messages'), F.orderBy('createdAt', 'desc'), F.limit(max));
       return F.onSnapshot(q, (s) => cb(s.docs.map(mapDoc).reverse()), logErr);
     },
     sendText: (me, text) => F.addDoc(F.collection(db, 'messages'), {
@@ -114,6 +115,32 @@ export async function createApi(cfg) {
         url: img.url, thumb: img.thumb, path: img.path, thumbPath: img.thumbPath, w: img.w, h: img.h,
         createdAt: F.serverTimestamp(),
       });
+    },
+    // 카카오톡에서 가져온 대화: 관리자 이름으로 저장하고 원래 보낸 사람은 fromUid/name에 기록
+    async importMessages(me, items, onProgress) {
+      if (!items.length) return 0;
+      const first = await F.getDoc(F.doc(db, 'messages', kakaoId(items[0])));
+      const lastOne = await F.getDoc(F.doc(db, 'messages', kakaoId(items[items.length - 1])));
+      if (first.exists() && lastOne.exists()) { const e = new Error('이미 가져온 대화입니다'); e.code = 'already'; throw e; }
+      let done = 0;
+      for (let i = 0; i < items.length; i += 400) {
+        const batch = F.writeBatch(db);
+        for (const x of items.slice(i, i + 400)) {
+          batch.set(F.doc(db, 'messages', kakaoId(x)), {
+            uid: me.id, fromUid: x.fromUid || null, name: x.displayName || x.name, kakaoName: x.name,
+            type: 'text', text: x.text.slice(0, 2000), media: isMediaText(x.text), imported: true,
+            createdAt: F.Timestamp.fromMillis(x.ts),
+          });
+        }
+        try { await batch.commit(); }
+        catch (e) {
+          // 일부가 이미 있으면(예전에 가져온 부분) 한 개씩 다시 시도하지 않고 다음 묶음으로
+          if (e.code !== 'permission-denied') throw e;
+        }
+        done = Math.min(items.length, i + 400);
+        onProgress(done, items.length);
+      }
+      return done;
     },
     async deleteMessage(m) {
       await F.deleteDoc(F.doc(db, 'messages', m.id));
