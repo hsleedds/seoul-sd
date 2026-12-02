@@ -731,8 +731,8 @@ function memberForm(u) {
   document.body.append(ov);
 }
 function pickPhoto(cb) { pickFile('image/*', cb); }
-function pickFile(accept, cb) {
-  const f = h('input', { type: 'file', accept: accept || null, hidden: true, onchange: () => { const x = f.files[0]; f.remove(); if (x) cb(x); } });
+function pickFile(accept, cb, multiple = false) {
+  const f = h('input', { type: 'file', accept: accept || null, multiple, hidden: true, onchange: () => { const all = [...f.files]; f.remove(); if (all.length) cb(multiple ? all : all[0]); } });
   document.body.append(f); // 아이폰은 화면에 붙어 있는 입력칸만 열 수 있음
   f.click();
 }
@@ -766,16 +766,22 @@ function meMenu() {
 }
 /* ───────── 카카오톡 대화 가져오기 (관리자) ───────── */
 const fmtYmd = (t) => { const d = new Date(t); return `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`; };
+const IMG_RE = /\.(jpe?g|png|gif|webp|heic)$/i;
 function importKakao() {
-  pickFile('', async (file) => { // 카톡 파일은 확장자가 없을 때가 있어 모든 파일 허용
+  // 카톡 파일은 확장자가 없을 때가 있어 모든 파일 허용. 대화 파일과 사진을 함께 고를 수 있음
+  pickFile('', async (files) => {
+    const photosPicked = files.filter((f) => IMG_RE.test(f.name) || /^image\//.test(f.type));
+    const txt = files.find((f) => !photosPicked.includes(f));
+    if (!txt) { ask('대화 파일(KakaoTalkChats.txt)도 함께 골라 주세요.\n사진은 대화 파일에 적힌 이름으로 원래 자리를 찾아 들어갑니다.'); return; }
     let parsed;
-    try { parsed = parseKakao(await file.text()); } catch (e) { console.error(e); toast('파일을 읽을 수 없습니다'); return; }
+    try { parsed = parseKakao(await txt.text()); } catch (e) { console.error(e); toast('파일을 읽을 수 없습니다'); return; }
+    parsed.photoFiles = photosPicked;
     if (!parsed.messages.length) {
       ask('카카오톡 대화 파일이 아닌 것 같습니다.\n카톡 채팅방 설정 → 대화 내용 내보내기 → "텍스트 메시지만 저장"으로 받은 파일을 골라 주세요.');
       return;
     }
     kakaoDialog(parsed);
-  });
+  }, true);
 }
 function guessMember(kname) {
   const members = state.members.filter((u) => u.status === 'approved');
@@ -783,8 +789,11 @@ function guessMember(kname) {
   return members.find((u) => u.name === kname) || members.find((u) => u.name === base)
     || members.find((u) => base && (base.startsWith(u.name) || u.name.startsWith(base))) || null;
 }
-function kakaoDialog({ messages, names }) {
+function kakaoDialog({ messages, names, photoFiles = [] }) {
   const since = me.kakaoUntil || 0;
+  const byName = new Map(photoFiles.map((f) => [f.name, f]));
+  const photoMsgs = messages.filter((x) => x.files && x.files.some((n) => byName.has(n)));
+  const photoCount = photoMsgs.reduce((n, x) => n + x.files.filter((f) => byName.has(f)).length, 0);
   const todo = messages.filter((x) => x.ts > since);
   const members = state.members.filter((u) => u.status === 'approved');
   const selects = names.map(({ name, count }) => {
@@ -799,24 +808,28 @@ function kakaoDialog({ messages, names }) {
   const progText = h('span', {}, '');
   const prog = h('div', { class: 'prog', style: 'display:none' }, h('div', { class: 'prog-top' }, h('span', {}, '가져오는 중… 화면을 닫지 마세요'), progText), h('div', { class: 'bar' }, bar));
   const err = h('div', { class: 'err dark' });
-  const btn = h('button', { type: 'submit', class: 'btn-sm' }, `${todo.length.toLocaleString()}개 가져오기`);
-  if (!todo.length) btn.disabled = true;
+  const label = [todo.length ? `대화 ${todo.length.toLocaleString()}개` : '', photoCount ? `사진 ${photoCount}장` : ''].filter(Boolean).join(' · ');
+  const btn = h('button', { type: 'submit', class: 'btn-sm' }, label ? `${label} 가져오기` : '새로 가져올 것 없음');
+  if (!label) btn.disabled = true;
   const close = () => ov.remove();
   const ov = h('div', { class: 'overlay' }, h('form', {
     class: 'dialog wide', novalidate: true, onsubmit: async (e) => {
       e.preventDefault();
       const map = Object.fromEntries(selects.map((s) => [s.name, s.sel.value]));
-      const items = todo.map((x) => {
-        const u = map[x.name] ? memberById(map[x.name]) : null;
-        return { ...x, fromUid: u ? u.id : null, displayName: u ? u.name : x.name };
-      });
+      const who = (n) => { const u = map[n] ? memberById(map[n]) : null; return { fromUid: u ? u.id : null, displayName: u ? u.name : n }; };
+      const photoSet = new Set(photoMsgs);
+      // 사진을 함께 넣는 새 메시지는 [사진] 글자 대신 사진으로 들어감
+      const items = todo.filter((x) => !photoSet.has(x)).map((x) => ({ ...x, ...who(x.name) }));
+      const jobs = photoMsgs.map((x) => ({ ts: x.ts, kakaoName: x.name, ...who(x.name), files: x.files.map((n) => byName.get(n)).filter(Boolean), deletePlaceholder: x.ts <= since }));
       btn.disabled = true; cancel.disabled = true; err.textContent = '';
       prog.style.display = '';
       try {
-        await api.importMessages(me, items, (d, t) => { progText.textContent = `${d.toLocaleString()} / ${t.toLocaleString()}`; bar.style.width = (d / t) * 100 + '%'; });
-        await api.updateMember(me.id, { kakaoUntil: items[items.length - 1].ts });
+        const prog1 = (what) => (d, t) => { progText.textContent = `${what} ${d.toLocaleString()} / ${t.toLocaleString()}`; bar.style.width = (d / t) * 100 + '%'; };
+        if (items.length) await api.importMessages(me, items, prog1('대화'));
+        if (jobs.length) await api.importKakaoPhotos(me, jobs, prog1('사진'));
+        if (todo.length) await api.updateMember(me.id, { kakaoUntil: todo[todo.length - 1].ts });
         close();
-        toast(`카톡 대화 ${items.length.toLocaleString()}개를 가져왔습니다`);
+        toast(`카톡에서 ${label}을 가져왔습니다`);
         state.msgLimit = 300; subscribeMessages();
         setView('chat');
       } catch (ex) {
@@ -829,7 +842,8 @@ function kakaoDialog({ messages, names }) {
   h('h3', {}, '카카오톡 대화 가져오기'),
   h('p', { class: 'sub dl-note' }, `${fmtYmd(messages[0].ts)} ~ ${fmtYmd(messages[messages.length - 1].ts)} · 메시지 ${messages.length.toLocaleString()}개`),
   since ? h('p', { class: 'sub dl-note' }, `지난번에 가져온 ${fmtYmd(since)} 이후의 새 메시지 ${todo.length.toLocaleString()}개만 가져옵니다.`) : null,
-  h('p', { class: 'sub dl-note' }, '카톡 이름을 앱 멤버와 짝지어 주세요. 사진·이모티콘은 [사진]처럼 글자로 표시됩니다.'),
+  photoFiles.length ? h('p', { class: 'sub dl-note' }, `고른 사진 ${photoFiles.length}장 중 ${photoCount}장을 대화의 원래 자리와 사진첩 "카톡에서 가져온 사진" 폴더에 넣습니다.`) : null,
+  h('p', { class: 'sub dl-note' }, photoFiles.length ? '카톡 이름을 앱 멤버와 짝지어 주세요.' : '카톡 이름을 앱 멤버와 짝지어 주세요. 사진·이모티콘은 [사진]처럼 글자로 표시됩니다. 사진도 넣으려면 "모든 메시지 저장" 폴더의 대화 파일과 사진을 함께 고르세요.'),
   h('div', { class: 'map-list' }, ...selects.map((s) => h('div', { class: 'map-row' },
     h('div', { class: 'map-name' }, h('b', {}, s.name), h('span', { class: 'sub' }, ` ${s.count.toLocaleString()}개`)), s.sel))),
   prog, err,
