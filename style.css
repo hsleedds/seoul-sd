@@ -412,3 +412,14 @@ mark { background: #fde68a; border-radius: 3px; }
 
 /* 올리는 중 안내 */
 .awake-note { position: fixed; left: 50%; top: calc(var(--sat) + 70px); transform: translateX(-50%); z-index: 75; width: min(92vw, 520px); background: #fff7e0; color: #6b4a00; border: 1px solid #f0d58a; border-radius: 12px; padding: 10px 14px; font-size: 14px; line-height: 1.45; box-shadow: 0 6px 18px rgba(0,0,0,.12); }
+
+/* 글자 크기 추가 확대 (--tz) */
+.bubble, .composer textarea { font-size: calc(16px * var(--tz, 1)); }
+.who, .it-name, .dd-title, .f-name, .nb-text, .sh-text { font-size: calc(15px * var(--tz, 1)); }
+.line time, .unread { font-size: calc(11px * var(--tz, 1)); }
+.sub { font-size: calc(13px * var(--tz, 1)); }
+.day span { font-size: calc(12px * var(--tz, 1)); }
+.chip { font-size: calc(10.5px * var(--tz, 1)); }
+.cal-num { font-size: calc(13px * var(--tz, 1)); }
+.quote, .lc-title { font-size: calc(13px * var(--tz, 1)); }
+.col { max-width: 80%; }

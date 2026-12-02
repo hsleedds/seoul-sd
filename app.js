@@ -241,7 +241,7 @@ function openViewer(items, index, opts = {}) {
 let fullH = 0, lastW = 0;
 function fitViewport() {
   const vv = window.visualViewport;
-  if (window.innerWidth !== lastW) { lastW = window.innerWidth; fullH = 0; } // 회전·폴더 펼침
+  if (window.innerWidth !== lastW) { lastW = window.innerWidth; fullH = 0; if (typeof getZoom === 'function') applyZoom(getZoom()); } // 회전·폴더 펼침
   const ios = isIOS();
   const hgt = ios && vv ? vv.height : window.innerHeight;
   fullH = Math.max(fullH, window.innerHeight, vv ? vv.height : 0);
@@ -252,12 +252,15 @@ function fitViewport() {
 }
 
 /* ───────── 글씨 크기 ───────── */
-const ZOOMS = [['보통', 1], ['크게', 1.15], ['아주 크게', 1.3]];
-function getZoom() { try { const z = parseFloat(localStorage.getItem('sd_zoom')); if (z) return z; } catch (e) { /* 저장 불가 */ } return 1.15; }
+const ZOOMS = [['보통', 1.15], ['크게', 1.35], ['아주 크게', 1.6], ['최대', 1.9]];
+function getZoom() { try { const z = parseFloat(localStorage.getItem('sd_zoom2')); if (z) return z; } catch (e) { /* 저장 불가 */ } return 1.35; }
+// 화면 전체 확대는 폭이 허락하는 만큼만(좁은 폰에서 버튼이 찌그러지지 않게), 나머지는 글자만 더 키움
 function applyZoom(z) {
-  document.documentElement.style.setProperty('--z', String(z));
-  document.documentElement.style.zoom = String(z);
-  try { localStorage.setItem('sd_zoom', String(z)); } catch (e) { /* 저장 불가 */ }
+  const page = Math.max(1, Math.min(z, window.innerWidth / 340));
+  document.documentElement.style.setProperty('--z', String(page));
+  document.documentElement.style.setProperty('--tz', String(z / page));
+  document.documentElement.style.zoom = String(page);
+  try { localStorage.setItem('sd_zoom2', String(z)); } catch (e) { /* 저장 불가 */ }
 }
 
 /* ───────── 시작 ───────── */
