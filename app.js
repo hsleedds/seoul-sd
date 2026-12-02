@@ -122,6 +122,26 @@ function onDoubleTap(el, cb, single) {
   el.addEventListener('dblclick', (e) => e.preventDefault());
 }
 
+// 올리는 동안 화면 자동 꺼짐 막기 (Screen Wake Lock). 지원 안 되는 폰은 안내만 표시
+let wakeLock = null, wakeCount = 0;
+async function keepAwake(on) {
+  wakeCount = Math.max(0, wakeCount + (on ? 1 : -1));
+  try {
+    if (wakeCount && !wakeLock && navigator.wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } else if (!wakeCount && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch (e) { /* 저전력 모드 등으로 거절되면 안내만 */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && wakeCount && !wakeLock) { wakeCount--; keepAwake(true); } });
+const AWAKE_NOTE = '화면을 끄거나 다른 앱으로 넘어가면 올리기가 멈춥니다. 다 올라갈 때까지 이 화면을 켜 두세요.';
+async function whileUploading(fn) {
+  await keepAwake(true);
+  const note = h('div', { class: 'awake-note' }, navigator.wakeLock ? '📤 올리는 중에는 화면이 자동으로 꺼지지 않습니다. 다른 앱으로 넘어가지 마세요.' : '📤 ' + AWAKE_NOTE);
+  document.body.append(note);
+  try { return await fn(); } finally { note.remove(); keepAwake(false); }
+}
+
 /* ───────── 팝업 ───────── */
 function sheet(title, actions, top) {
   const close = () => ov.remove();
@@ -498,8 +518,12 @@ function renderChat(m) {
     const files = limitFiles(picked);
     if (!files.length) return;
     const extra = replyExtra(); setReply(null);
-    toast(files.length > 1 ? `사진 ${files.length}장을 묶어서 보내는 중…` : '사진을 보내는 중…');
-    try { await api.sendImages(me, files, extra); } catch (e) { console.error(e); toast(errMsg(e)); }
+    const t = h('div', { class: 'toast' }, files.length > 1 ? `사진 ${files.length}장을 묶어서 보내는 중…` : '사진을 보내는 중…');
+    document.querySelector('.toast')?.remove(); document.body.append(t);
+    try {
+      await whileUploading(() => api.sendImages(me, files, extra, (d, n) => { t.textContent = `사진 올리는 중… ${d} / ${n}`; }));
+      t.remove();
+    } catch (e) { t.remove(); console.error(e); toast(errMsg(e)); }
   };
   const sendAny = (kind) => async (f) => {
     if (f.size > 100 * 1024 * 1024) { ask('100MB보다 큰 파일은 보낼 수 없습니다.'); return; }
@@ -527,7 +551,7 @@ async function uploadWithProgress(what, run) {
   const t = h('div', { class: 'toast' }, `${what} 올리는 중… 0%`);
   document.querySelector('.toast')?.remove(); document.body.append(t);
   try {
-    await run((done, total) => { t.textContent = `${what} 올리는 중… ${total ? Math.round(done / total * 100) : 0}%`; });
+    await whileUploading(() => run((done, total) => { t.textContent = `${what} 올리는 중… ${total ? Math.round(done / total * 100) : 0}%`; }));
     t.remove(); toast(`${what}을(를) 보냈습니다`);
   } catch (e) { t.remove(); console.error(e); toast(errMsg(e)); }
 }
@@ -921,8 +945,11 @@ async function uploadByDate(picked) {
   const box = document.getElementById('uprog');
   const bar = h('div', { class: 'bar-in' });
   const count = h('span', {}, `0 / ${files.length}`);
-  const prog = h('div', { class: 'prog' }, h('div', { class: 'prog-top' }, h('span', {}, '날짜별로 정리해 올리는 중… 화면을 닫지 마세요'), count), h('div', { class: 'bar' }, bar));
+  const prog = h('div', { class: 'prog' }, h('div', { class: 'prog-top' }, h('span', {}, '날짜별로 정리해 올리는 중… 화면을 켜 두세요'), count), h('div', { class: 'bar' }, bar));
   box?.append(prog);
+  await keepAwake(true);
+  const note = h('div', { class: 'awake-note' }, '📤 ' + AWAKE_NOTE);
+  document.body.append(note);
   const items = await Promise.all(files.map(async (file) => ({ file, at: await readTakenAt(file) })));
   const groups = new Map();
   for (const it of items) { const k = dayKey(new Date(it.at)); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(it); }
@@ -939,7 +966,7 @@ async function uploadByDate(picked) {
     } catch (e) { console.error(e); fail += list.length; }
     done += list.length;
   }
-  prog.remove();
+  prog.remove(); note.remove(); keepAwake(false);
   toast(fail ? `${files.length - fail}장 올림 · ${fail}장 실패` : `사진 ${files.length}장을 날짜 폴더 ${groups.size}곳에 정리했습니다`);
 }
 async function newFolder() {
@@ -994,15 +1021,15 @@ async function upload(f, files) {
   const box = document.getElementById('uprog');
   const bar = h('div', { class: 'bar-in' });
   const count = h('span', {}, `0 / ${files.length}`);
-  const prog = h('div', { class: 'prog' }, h('div', { class: 'prog-top' }, h('span', {}, '사진 올리는 중… 화면을 닫지 마세요'), count), h('div', { class: 'bar' }, bar));
+  const prog = h('div', { class: 'prog' }, h('div', { class: 'prog-top' }, h('span', {}, '사진 올리는 중… 화면을 켜 두세요'), count), h('div', { class: 'bar' }, bar));
   box?.append(prog);
   let fail = 0;
   const times = await Promise.all(files.map(readTakenAt));
-  await api.uploadPhotos(me, f.id, files, (done, total, err) => {
+  await whileUploading(() => api.uploadPhotos(me, f.id, files, (done, total, err) => {
     if (err) fail++;
     count.textContent = `${done} / ${total}`;
     bar.style.width = (done / total) * 100 + '%';
-  }, times);
+  }, times));
   prog.remove();
   toast(fail ? `${files.length - fail}장 올림 · ${fail}장 실패` : `사진 ${files.length}장을 올렸습니다`);
 }
@@ -1279,8 +1306,10 @@ function kakaoDialog({ messages, names, photoFiles = [] }) {
       prog.style.display = '';
       try {
         const prog1 = (what) => (d, t) => { progText.textContent = `${what} ${d.toLocaleString()} / ${t.toLocaleString()}`; bar.style.width = (d / t) * 100 + '%'; };
-        if (items.length) await api.importMessages(me, items, prog1('대화'));
-        if (jobs.length) await api.importKakaoPhotos(me, jobs, prog1('사진'));
+        await whileUploading(async () => {
+          if (items.length) await api.importMessages(me, items, prog1('대화'));
+          if (jobs.length) await api.importKakaoPhotos(me, jobs, prog1('사진'));
+        });
         if (todo.length) await api.updateMember(me.id, { kakaoUntil: todo[todo.length - 1].ts });
         close();
         toast(`카톡에서 ${label}을 가져왔습니다`);

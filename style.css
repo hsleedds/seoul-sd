@@ -409,3 +409,6 @@ mark { background: #fde68a; border-radius: 3px; }
 .dlg-act.center { justify-content: center; margin-top: 14px; }
 .dlg-act a.btn-sm { text-decoration: none; }
 .row .av { cursor: pointer; }
+
+/* 올리는 중 안내 */
+.awake-note { position: fixed; left: 50%; top: calc(var(--sat) + 70px); transform: translateX(-50%); z-index: 75; width: min(92vw, 520px); background: #fff7e0; color: #6b4a00; border: 1px solid #f0d58a; border-radius: 12px; padding: 10px 14px; font-size: 14px; line-height: 1.45; box-shadow: 0 6px 18px rgba(0,0,0,.12); }
