@@ -14,7 +14,7 @@ let deferredPrompt = null;
 const _t = new Date();
 const state = { view: 'chat', messages: [], members: [], folders: [], openFolder: null, photos: [], events: [],
   cal: { y: _t.getFullYear(), m: _t.getMonth(), sel: null }, msgLimit: 300 };
-const subs = { me: null, messages: null, members: null, folders: null, photos: null, events: null, notice: null };
+const subs = { me: null, messages: null, members: null, folders: null, photos: null, events: null, notice: null, ledger: null };
 const chat = { replyTo: null, notice: null, previews: new Map(), searchCache: null };
 let authUser = null;
 const DEFAULT_PW = '000000';
@@ -316,7 +316,7 @@ function loadOlder() {
   state.msgLimit += 300;
   subscribeMessages();
 }
-function stopData() { shell = null; ['messages', 'members', 'folders', 'photos', 'events', 'notice'].forEach(unsub); }
+function stopData() { shell = null; ['messages', 'members', 'folders', 'photos', 'events', 'notice', 'ledger'].forEach(unsub); }
 function startData() {
   subscribeMessages();
   subs.members = api.watchMembers((list) => {
@@ -326,6 +326,7 @@ function startData() {
     else if (state.view === 'chat') renderMessages();
   });
   subs.notice = api.watchNotice((n) => { chat.notice = n; renderNotice(); });
+  subs.ledger = api.watchLedger((start, list) => { state.ledgerStart = start; state.ledger = list; if (shell && state.view === 'money') renderView(); });
   subs.events = api.watchEvents((list) => { state.events = list; if (shell && state.view === 'calendar') renderView(); });
   subs.folders = api.watchFolders((list) => {
     state.folders = list;
@@ -419,7 +420,7 @@ function renderFirstPw() {
 }
 
 /* ───────── 메인 틀 ───────── */
-const TABS = [['chat', '채팅', 'chat'], ['calendar', '일정', 'calendar'], ['photos', '사진첩', 'photo'], ['members', '멤버', 'people']];
+const TABS = [['chat', '채팅', 'chat'], ['calendar', '일정', 'calendar'], ['photos', '사진첩', 'photo'], ['money', '회비', 'won'], ['members', '멤버', 'people']];
 function renderShell() {
   app.innerHTML = '';
   const header = h('header', { class: 'top' },
@@ -450,6 +451,7 @@ function renderView() {
   m.className = 'view-' + state.view;
   if (state.view === 'chat') renderChat(m);
   else if (state.view === 'calendar') renderCalendar(m);
+  else if (state.view === 'money') renderLedger(m);
   else if (state.view === 'photos') (state.openFolder ? renderFolder(m) : renderFolders(m));
   else renderMembers(m);
 }
@@ -1151,6 +1153,122 @@ function eventActions(e) {
   sheet(e.title, [
     { label: '수정', run: () => editEvent(e) },
     { label: '삭제', danger: true, run: async () => { if (await ask(`"${e.title}" 일정을 삭제할까요?`, '삭제')) api.deleteEvent(e.id).catch((x) => toast(errMsg(x))); } },
+  ]);
+}
+
+/* ───────── 회비 장부 ───────── */
+const won = (n) => (n < 0 ? '-' : '') + Math.abs(Math.round(n)).toLocaleString('ko-KR') + '원';
+const parseWon = (v) => +String(v || '').replace(/[^\d]/g, '') || 0;
+function moneyInput(value) {
+  const i = h('input', { class: 'field light money', inputmode: 'numeric', placeholder: '0', value: value ? value.toLocaleString('ko-KR') : '' });
+  i.addEventListener('input', () => { const n = parseWon(i.value); i.value = n ? n.toLocaleString('ko-KR') : ''; });
+  return i;
+}
+function ledgerRows() {
+  const start = state.ledgerStart;
+  let bal = start ? start.amount : 0;
+  return (state.ledger || []).filter((e) => !start || e.date >= start.date).map((e) => { bal += e.kind === 'in' ? e.amount : -e.amount; return { ...e, balance: bal }; });
+}
+function renderLedger(m) {
+  const admin = me.role === 'admin';
+  const start = state.ledgerStart;
+  const rows = ledgerRows();
+  const balance = rows.length ? rows[rows.length - 1].balance : (start ? start.amount : 0);
+  const wrap = h('div', { class: 'pad' });
+  const ym = ymd(new Date()).slice(0, 7);
+  const thisMonth = rows.filter((r) => r.date.startsWith(ym));
+  const inM = thisMonth.filter((r) => r.kind === 'in').reduce((a, r) => a + r.amount, 0);
+  const outM = thisMonth.filter((r) => r.kind === 'out').reduce((a, r) => a + r.amount, 0);
+  wrap.append(h('div', { class: 'bal-card' },
+    h('div', { class: 'bal-label' }, 'SD 통장 잔액'),
+    h('div', { class: 'bal-amt' }, start ? won(balance) : '—'),
+    start ? h('div', { class: 'bal-sub' }, `${start.date.replace(/-/g, '.')} 시작 잔액 ${won(start.amount)}`) : h('div', { class: 'bal-sub' }, admin ? '먼저 지금 통장 잔액을 넣어 주세요' : '아직 장부가 시작되지 않았습니다'),
+    start ? h('div', { class: 'bal-month' }, h('span', {}, `이번 달 입금 ${won(inM)}`), h('span', {}, `출금 ${won(outM)}`)) : null,
+    admin ? h('button', { class: 'bal-edit', onclick: editStart }, start ? '시작 잔액 수정' : '시작 잔액 입력') : null));
+  if (start) {
+    wrap.append(h('div', { class: 'led-act' },
+      h('button', { class: 'btn-primary in', onclick: () => ledgerForm(null, 'in') }, ic('plus'), '입금'),
+      h('button', { class: 'btn-primary out', onclick: () => ledgerForm(null, 'out') }, ic('plus'), '출금')));
+  }
+  if (start && !rows.length) wrap.append(h('div', { class: 'empty small' }, h('p', { class: 'sub' }, '아직 기록이 없습니다. 입금·출금을 눌러 기록하세요.')));
+  let lastMonth = '', cur = null;
+  [...rows].reverse().forEach((r) => {
+    const mo = r.date.slice(0, 7);
+    if (mo !== lastMonth) {
+      lastMonth = mo;
+      const [y, mm] = mo.split('-');
+      wrap.append(h('h3', { class: 'sec' }, `${y}년 ${+mm}월`));
+      cur = h('div', { class: 'list' }); wrap.append(cur);
+    }
+    const who = r.member ? memberById(r.member)?.name : '';
+    cur.append(h('button', { class: 'led-row', onclick: () => ledgerDetail(r) },
+      h('div', { class: 'led-day' }, String(+r.date.slice(8))),
+      h('div', { class: 'led-main' }, h('div', { class: 'led-memo' }, r.memo || (r.kind === 'in' ? '입금' : '출금')), h('div', { class: 'sub' }, [who, r.receipt ? '영수증 있음' : ''].filter(Boolean).join(' · '))),
+      r.receipt ? h('img', { class: 'led-rc', src: r.receipt.thumb || r.receipt.url, alt: '영수증' }) : null,
+      h('div', { class: 'led-amt' }, h('div', { class: r.kind === 'in' ? 'plus' : 'minus' }, (r.kind === 'in' ? '+' : '-') + won(r.amount)), h('div', { class: 'sub' }, won(r.balance)))));
+  });
+  m.append(wrap);
+}
+async function editStart() {
+  const s = state.ledgerStart;
+  const amt = moneyInput(s?.amount);
+  const date = h('input', { class: 'field light', type: 'date', value: s?.date || ymd(new Date()) });
+  const err = h('div', { class: 'err dark' });
+  const close = () => ov.remove();
+  const ov = h('div', { class: 'overlay' }, h('form', { class: 'dialog', novalidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    const n = parseWon(amt.value);
+    if (!date.value) { err.textContent = '날짜를 골라 주세요'; return; }
+    close();
+    try { await api.setLedgerStart(me, n, date.value); toast('시작 잔액을 저장했습니다'); } catch (ex) { toast(errMsg(ex)); }
+  } }, h('h3', {}, '시작 잔액'),
+  h('p', { class: 'sub dl-note' }, '통장 앱에 보이는 지금 잔액과 그 날짜를 넣으세요. 이 날 이후의 입출금만 장부에 기록합니다.'),
+  h('label', { class: 'dl' }, '잔액 (원)'), amt, h('label', { class: 'dl' }, '기준 날짜'), date, err,
+  h('div', { class: 'dlg-act' }, h('button', { type: 'button', class: 'btn-ghost', onclick: close }, '취소'), h('button', { type: 'submit', class: 'btn-sm' }, '저장'))));
+  document.body.append(ov);
+  setTimeout(() => amt.focus(), 60);
+}
+function ledgerForm(e, kind0) {
+  let kind = e ? e.kind : kind0;
+  let file = null;
+  const seg = h('div', { class: 'seg2' });
+  const drawSeg = () => { seg.innerHTML = ''; for (const [k, l] of [['in', '입금'], ['out', '출금']]) seg.append(h('button', { type: 'button', class: (kind === k ? 'on ' : '') + k, onclick: () => { kind = k; drawSeg(); } }, l)); };
+  drawSeg();
+  const date = h('input', { class: 'field light', type: 'date', value: e?.date || ymd(new Date()) });
+  const amt = moneyInput(e?.amount);
+  const memo = h('input', { class: 'field light', placeholder: '예: 12월 회비 / 송년회 식대', maxlength: 60, value: e?.memo || '' });
+  const member = h('select', { class: 'field light sel wide' }, h('option', { value: '' }, '선택 안 함'),
+    ...state.members.filter((u) => u.status === 'approved').map((u) => h('option', { value: u.id }, u.name)));
+  member.value = e?.member || '';
+  const pv = h('div', { class: 'rc-pv' }, e?.receipt ? h('img', { src: e.receipt.thumb || e.receipt.url, alt: '' }) : h('span', { class: 'sub' }, '영수증 사진 없음'));
+  const pickRc = h('button', { type: 'button', class: 'btn-ghost', onclick: () => pickFile('image/*', (f) => { file = f; pv.innerHTML = ''; pv.append(h('img', { src: URL.createObjectURL(f), alt: '' })); }) }, e?.receipt ? '영수증 바꾸기' : '영수증 사진 넣기');
+  const err = h('div', { class: 'err dark' });
+  const btn = h('button', { type: 'submit', class: 'btn-sm' }, e ? '저장' : '기록');
+  const close = () => ov.remove();
+  const ov = h('div', { class: 'overlay' }, h('form', { class: 'dialog', novalidate: true, onsubmit: async (ev) => {
+    ev.preventDefault();
+    const n = parseWon(amt.value);
+    if (!n) { err.textContent = '금액을 넣어 주세요'; return; }
+    if (!date.value) { err.textContent = '날짜를 골라 주세요'; return; }
+    btn.disabled = true; btn.textContent = '저장하는 중…';
+    try {
+      await whileUploading(() => api.saveLedger(me, e?.id, { kind, date: date.value, amount: n, memo: memo.value.trim(), member: member.value || null }, file, e?.receipt));
+      close(); toast('기록했습니다');
+    } catch (ex) { console.error(ex); err.textContent = errMsg(ex); btn.disabled = false; btn.textContent = e ? '저장' : '기록'; }
+  } }, h('h3', {}, e ? '기록 수정' : '입출금 기록'), seg,
+  h('label', { class: 'dl' }, '날짜'), date, h('label', { class: 'dl' }, '금액 (원)'), amt,
+  h('label', { class: 'dl' }, '내용'), memo, h('label', { class: 'dl' }, '누구 (회비 낸 사람 등)'), member,
+  h('label', { class: 'dl' }, '영수증'), pv, pickRc, err,
+  h('div', { class: 'dlg-act' }, h('button', { type: 'button', class: 'btn-ghost', onclick: close }, '취소'), btn)));
+  document.body.append(ov);
+  setTimeout(() => amt.focus(), 60);
+}
+function ledgerDetail(r) {
+  const admin = me.role === 'admin';
+  sheet(`${r.date.replace(/-/g, '.')} · ${r.memo || (r.kind === 'in' ? '입금' : '출금')} · ${(r.kind === 'in' ? '+' : '-') + won(r.amount)}${r.by ? ' · ' + r.by + ' 기록' : ''}`, [
+    r.receipt ? { label: '영수증 보기', run: () => openViewer([{ url: r.receipt.url, name: r.memo || '영수증', createdAt: 0 }], 0) } : null,
+    admin ? { label: '수정', run: () => ledgerForm(r) } : null,
+    admin ? { label: '삭제', danger: true, run: async () => { if (await ask('이 기록을 삭제할까요?', '삭제')) api.deleteLedger(r).catch((x) => toast(errMsg(x))); } } : null,
   ]);
 }
 

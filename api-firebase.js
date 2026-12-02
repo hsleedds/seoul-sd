@@ -309,6 +309,28 @@ export async function createApi(cfg) {
     },
 
     // ── 일정 ──
+    // ── 회비 장부 ── meta/ledger: 시작 잔액, ledger/{id}: 입출금 기록
+    watchLedger(cb) {
+      let start = null, list = [];
+      const u1 = F.onSnapshot(F.doc(db, 'meta', 'ledger'), (s) => { start = s.exists() ? mapDoc(s) : null; cb(start, list); }, logErr);
+      const u2 = F.onSnapshot(F.query(F.collection(db, 'ledger'), F.orderBy('date')), (s) => { list = s.docs.map(mapDoc); cb(start, list); }, logErr);
+      return () => { u1(); u2(); };
+    },
+    setLedgerStart: (me, amount, date) => F.setDoc(F.doc(db, 'meta', 'ledger'), { amount, date, by: me.name, updatedAt: F.serverTimestamp() }),
+    async saveLedger(me, id, entry, receiptFile, oldReceipt) {
+      const data = { ...entry };
+      if (receiptFile) {
+        const img = await storeImage('photos', me.id, receiptFile);
+        data.receipt = { url: img.url, thumb: img.thumb, path: img.path, thumbPath: img.thumbPath };
+        if (oldReceipt) { await rm(oldReceipt.path); await rm(oldReceipt.thumbPath); }
+      }
+      if (id) await F.updateDoc(F.doc(db, 'ledger', id), { ...data, updatedAt: F.serverTimestamp() });
+      else await F.addDoc(F.collection(db, 'ledger'), { ...data, uid: me.id, by: me.name, createdAt: F.serverTimestamp() });
+    },
+    async deleteLedger(e) {
+      await F.deleteDoc(F.doc(db, 'ledger', e.id));
+      if (e.receipt) { await rm(e.receipt.path); await rm(e.receipt.thumbPath); }
+    },
     watchEvents(cb) {
       const q = F.query(F.collection(db, 'events'), F.orderBy('date'));
       return F.onSnapshot(q, (s) => cb(s.docs.map(mapDoc)), logErr);
