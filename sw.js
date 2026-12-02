@@ -1,5 +1,5 @@
 // 앱 화면 파일을 저장해 두어 홈 화면 앱처럼 빠르게 열리게 합니다. (항상 최신 파일을 먼저 시도)
-const CACHE = 'sd-v23';
+const CACHE = 'sd-v24';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'util.js', 'icons.js', 'kakao.js', 'unzip.js', 'api-demo.js', 'api-firebase.js',
   'firebase-config.js', 'manifest.webmanifest', 'icons/logo-256.png', 'icons/favicon-64.png', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 

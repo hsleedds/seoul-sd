@@ -127,6 +127,7 @@ export async function createApi() {
       onProgress?.(file.size, file.size);
       messages.push({ id: newId(), uid: me.id, name: me.name, type: kind, url: URL.createObjectURL(file), fileName: file.name, size: file.size, mime: file.type, ...meta, ...extra, createdAt: Date.now() }); emit();
     },
+    async sendSticker(me, sticker, label, extra = {}) { messages.push({ id: newId(), uid: me.id, name: me.name, type: 'sticker', sticker, text: `(이모티콘) ${label}`, ...extra, createdAt: Date.now() }); emit(); },
     async sendPoll(me, poll) { messages.push({ id: newId(), uid: me.id, name: me.name, type: 'poll', ...poll, votes: {}, createdAt: Date.now() }); emit(); },
     async vote(id, uid, picks) { const m = messages.find(x => x.id === id); m.votes = { ...(m.votes || {}) }; if (picks && picks.length) m.votes[uid] = picks; else delete m.votes[uid]; emit(); },
     async closePoll(id) { messages.find(x => x.id === id).closed = true; emit(); },
