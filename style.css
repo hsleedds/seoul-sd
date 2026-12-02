@@ -117,7 +117,7 @@ body.kb .tabs { display: none; }
 .line { display: flex; align-items: flex-end; gap: 6px; }
 .row.mine .line { flex-direction: row-reverse; }
 .line time { font-size: 11px; color: #6f7a8a; white-space: nowrap; flex: none; }
-.bubble { background: #fff; padding: 9px 12px; border-radius: 4px 16px 16px 16px; font-size: 16px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; min-width: 0;
+.bubble { touch-action: manipulation; background: #fff; padding: 9px 12px; border-radius: 4px 16px 16px 16px; font-size: 16px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; min-width: 0;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .row.cont .bubble { border-radius: 16px; }
 .row.mine .bubble { background: var(--mine); color: #fff; border-radius: 16px 4px 16px 16px; }
