@@ -42,3 +42,37 @@ export async function prepareImage(file, thumbSide = 480) {
     URL.revokeObjectURL(url);
   }
 }
+
+// 사진 파일(JPEG) 안의 "찍은 날짜"(EXIF DateTimeOriginal)를 읽음. 없으면 파일 날짜.
+export async function readTakenAt(file) {
+  try {
+    const buf = await file.slice(0, 256 * 1024).arrayBuffer();
+    const v = new DataView(buf);
+    if (v.byteLength > 4 && v.getUint16(0) === 0xFFD8) {
+      let p = 2;
+      while (p < v.byteLength - 10) {
+        const marker = v.getUint16(p), len = v.getUint16(p + 2);
+        if (marker === 0xFFE1 && v.getUint32(p + 4) === 0x45786966) {
+          const t = p + 10, le = v.getUint16(t) === 0x4949;
+          const g16 = (o) => v.getUint16(t + o, le), g32 = (o) => v.getUint32(t + o, le);
+          const ifd = (off) => {
+            const n = g16(off), r = {};
+            for (let i = 0; i < n; i++) { const e = off + 2 + i * 12; r[g16(e)] = { count: g32(e + 4), val: g32(e + 8), at: e + 8 }; }
+            return r;
+          };
+          const str = (en) => { const o = en.count > 4 ? en.val : en.at; let s = ''; for (let i = 0; i < en.count - 1; i++) s += String.fromCharCode(v.getUint8(t + o + i)); return s; };
+          const ifd0 = ifd(g32(4));
+          let s = null;
+          if (ifd0[0x8769]) { const ex = ifd(ifd0[0x8769].val); s = ex[0x9003] ? str(ex[0x9003]) : ex[0x9004] ? str(ex[0x9004]) : null; }
+          if (!s && ifd0[0x0132]) s = str(ifd0[0x0132]);
+          const m = s && s.match(/(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})/);
+          if (m && +m[1] > 1990) return new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+          break;
+        }
+        if ((marker & 0xFF00) !== 0xFF00) break;
+        p += 2 + len;
+      }
+    }
+  } catch (e) { /* 날짜를 못 읽으면 파일 날짜 사용 */ }
+  return file.lastModified || Date.now();
+}

@@ -1,6 +1,8 @@
 import { GROUP_NAME, firebaseConfig } from './firebase-config.js';
 import { ICON } from './icons.js';
 import { parseKakao } from './kakao.js';
+import { readZip, isZip } from './unzip.js';
+import { readTakenAt } from './util.js';
 
 const DEMO = !firebaseConfig;
 const app = document.getElementById('app');
@@ -531,8 +533,38 @@ function renderFolders(m) {
       h('div', { class: 'f-count' }, `사진 ${f.count || 0}장`)));
   }
   m.append(h('div', { class: 'pad' },
-    h('div', { class: 'sec-head' }, h('h2', {}, '사진첩'), h('button', { class: 'btn-sm', onclick: newFolder }, ic('plus'), '새 폴더')),
+    h('div', { class: 'sec-head' }, h('h2', {}, '사진첩'), h('button', { class: 'btn-ghost', onclick: newFolder }, '새 폴더')),
+    h('button', { class: 'btn-primary', onclick: () => pickFile('image/*', uploadByDate, true) }, ic('plus'), `사진 올리기 · 날짜별 자동 정리`),
+    h('div', { id: 'uprog' }),
     grid));
+}
+// 사진을 찍은 날짜별로 나눠 날짜 폴더(날짜마다 하나, 모두 함께 씀)에 넣음
+async function uploadByDate(picked) {
+  const files = limitFiles(picked);
+  if (!files.length) return;
+  const box = document.getElementById('uprog');
+  const bar = h('div', { class: 'bar-in' });
+  const count = h('span', {}, `0 / ${files.length}`);
+  const prog = h('div', { class: 'prog' }, h('div', { class: 'prog-top' }, h('span', {}, '날짜별로 정리해 올리는 중… 화면을 닫지 마세요'), count), h('div', { class: 'bar' }, bar));
+  box?.append(prog);
+  const items = await Promise.all(files.map(async (file) => ({ file, at: await readTakenAt(file) })));
+  const groups = new Map();
+  for (const it of items) { const k = dayKey(new Date(it.at)); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(it); }
+  let done = 0, fail = 0;
+  for (const list of groups.values()) {
+    list.sort((a, b) => a.at - b.at);
+    try {
+      const fid = await api.ensureDateFolder(me, list[0].at);
+      await api.uploadPhotos(me, fid, list.map((x) => x.file), (d, t, err) => {
+        if (err) fail++;
+        count.textContent = `${done + d} / ${files.length}`;
+        bar.style.width = ((done + d) / files.length) * 100 + '%';
+      }, list.map((x) => x.at));
+    } catch (e) { console.error(e); fail += list.length; }
+    done += list.length;
+  }
+  prog.remove();
+  toast(fail ? `${files.length - fail}장 올림 · ${fail}장 실패` : `사진 ${files.length}장을 날짜 폴더 ${groups.size}곳에 정리했습니다`);
 }
 async function newFolder() {
   const v = await dialog('새 폴더', [{ placeholder: '예: 2026 송년회', max: 30, check: need('폴더 이름을 입력해 주세요') }], '만들기');
@@ -589,11 +621,12 @@ async function upload(f, files) {
   const prog = h('div', { class: 'prog' }, h('div', { class: 'prog-top' }, h('span', {}, '사진 올리는 중… 화면을 닫지 마세요'), count), h('div', { class: 'bar' }, bar));
   box?.append(prog);
   let fail = 0;
+  const times = await Promise.all(files.map(readTakenAt));
   await api.uploadPhotos(me, f.id, files, (done, total, err) => {
     if (err) fail++;
     count.textContent = `${done} / ${total}`;
     bar.style.width = (done / total) * 100 + '%';
-  });
+  }, times);
   prog.remove();
   toast(fail ? `${files.length - fail}장 올림 · ${fail}장 실패` : `사진 ${files.length}장을 올렸습니다`);
 }
@@ -804,9 +837,16 @@ const fmtYmd = (t) => { const d = new Date(t); return `${d.getFullYear()}.${d.ge
 const IMG_RE = /\.(jpe?g|png|gif|webp|heic)$/i;
 function importKakao() {
   // 카톡 파일은 확장자가 없을 때가 있어 모든 파일 허용. 대화 파일과 사진을 함께 고를 수 있음
-  pickFile('', async (files) => {
+  pickFile('', async (picked) => {
+    // 압축파일(zip)을 고르면 안의 대화 파일과 사진을 꺼냄
+    let files = [];
+    for (const f of picked) {
+      if (!isZip(f)) { files.push(f); continue; }
+      toast('압축파일을 푸는 중…');
+      try { files = files.concat(await readZip(f)); } catch (e) { console.error(e); ask(e.message || '압축파일을 풀 수 없습니다'); return; }
+    }
     const photosPicked = files.filter((f) => IMG_RE.test(f.name) || /^image\//.test(f.type));
-    const txt = files.find((f) => !photosPicked.includes(f));
+    const txt = files.find((f) => /\.txt$/i.test(f.name)) || files.find((f) => !photosPicked.includes(f) && !/\.(mp4|mov|m4a|pdf)$/i.test(f.name));
     if (!txt) { ask('대화 파일(KakaoTalkChats.txt)도 함께 골라 주세요.\n사진은 대화 파일에 적힌 이름으로 원래 자리를 찾아 들어갑니다.'); return; }
     let parsed;
     try { parsed = parseKakao(await txt.text()); } catch (e) { console.error(e); toast('파일을 읽을 수 없습니다'); return; }
