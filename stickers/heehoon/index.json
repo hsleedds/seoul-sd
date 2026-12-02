@@ -64,6 +64,38 @@
   {
    "id": "pooped",
    "label": "쌌어~"
+  },
+  {
+   "id": "fighting",
+   "label": "파이팅"
+  },
+  {
+   "id": "daebak",
+   "label": "대박"
+  },
+  {
+   "id": "call",
+   "label": "콜"
+  },
+  {
+   "id": "oye",
+   "label": "오예~"
+  },
+  {
+   "id": "sugo",
+   "label": "수고했어"
+  },
+  {
+   "id": "sleepy",
+   "label": "졸려"
+  },
+  {
+   "id": "hungry",
+   "label": "배고파"
+  },
+  {
+   "id": "goodnight",
+   "label": "잘자~"
   }
  ]
 }
