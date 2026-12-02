@@ -351,9 +351,10 @@ function logoutBtn() { return h('button', { class: 'btn-text', onclick: () => ap
 function renderAuth() {
   app.innerHTML = '';
   const err = h('div', { class: 'err' });
-  const phone = h('input', { class: 'field', placeholder: '010-0000-0000', inputmode: 'numeric', autocomplete: 'username', maxlength: 13 });
+  let saved = ''; try { saved = localStorage.getItem('sd_phone') || ''; } catch (e) { /* 저장 불가 */ }
+  const phone = h('input', { class: 'field', name: 'username', placeholder: '010-0000-0000', inputmode: 'numeric', autocomplete: 'username', maxlength: 13, value: fmtPhone(saved) });
   phone.addEventListener('input', () => { phone.value = fmtPhone(phone.value); });
-  const pw = h('input', { class: 'field', type: 'password', placeholder: '비밀번호', autocomplete: 'current-password', inputmode: 'text' });
+  const pw = h('input', { class: 'field', type: 'password', name: 'password', placeholder: '비밀번호', autocomplete: 'current-password', inputmode: 'text' });
   const btn = h('button', { class: 'btn-auth', type: 'submit' }, '로그인');
   const form = h('form', {
     class: 'auth-form', novalidate: true, onsubmit: async (e) => {
@@ -363,7 +364,7 @@ function renderAuth() {
       if (!/^01\d{8,9}$/.test(digits)) { err.textContent = '휴대전화 번호를 정확히 입력해 주세요'; return; }
       if (!pw.value) { err.textContent = '비밀번호를 입력해 주세요'; return; }
       btn.disabled = true; btn.textContent = '로그인하는 중…';
-      try { await api.signIn(digits, pw.value); } catch (ex) { err.textContent = errMsg(ex); btn.disabled = false; btn.textContent = '로그인'; }
+      try { await api.signIn(digits, pw.value); try { localStorage.setItem('sd_phone', digits); } catch (e2) { /* 저장 불가 */ } } catch (ex) { err.textContent = errMsg(ex); btn.disabled = false; btn.textContent = '로그인'; }
     },
   },
   h('label', {}, '휴대전화 번호'), phone,
