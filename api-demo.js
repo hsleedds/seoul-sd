@@ -60,6 +60,7 @@ export async function createApi() {
     return f;
   };
   let notice = null;
+  let ledgerStart = null; const ledger = [];
   const listeners = new Set();
   const emit = () => [...listeners].forEach(fn => fn());
   const watch = (fn) => { listeners.add(fn); setTimeout(fn, 0); return () => listeners.delete(fn); };
@@ -99,6 +100,15 @@ export async function createApi() {
     async setStatus(uid, status) { users.find(u => u.id === uid).status = status; emit(); },
     async setPhoto(uid, file) { const { thumb } = await prepareImage(file, 640); users.find(u => u.id === uid).photo = URL.createObjectURL(thumb.blob); emit(); },
 
+    watchLedger(cb) { return watch(() => cb(ledgerStart ? { ...ledgerStart } : null, [...ledger].sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt))); },
+    async setLedgerStart(me, amount, date) { ledgerStart = { amount, date, by: me.name }; emit(); },
+    async saveLedger(me, id, entry, file) {
+      const data = { ...entry };
+      if (file) { const { full, thumb } = await prepareImage(file); data.receipt = { url: URL.createObjectURL(full.blob), thumb: URL.createObjectURL(thumb.blob) }; }
+      if (id) Object.assign(ledger.find(x => x.id === id), data); else ledger.push({ id: newId(), ...data, uid: me.id, by: me.name, createdAt: Date.now() });
+      emit();
+    },
+    async deleteLedger(e) { const i = ledger.findIndex(x => x.id === e.id); if (i >= 0) ledger.splice(i, 1); emit(); },
     watchEvents(cb) { return watch(() => cb(events.map(e => ({ ...e })))); },
     async addEvent(me, data) { events.push({ id: newId(), ...data, uid: me.id, owner: me.name }); emit(); },
     async updateEvent(id, data) { Object.assign(events.find(e => e.id === id), data); emit(); },
