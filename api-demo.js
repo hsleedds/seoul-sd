@@ -135,6 +135,7 @@ export async function createApi() {
       }
       emit(); return done;
     },
+    async react(id, uid, emoji) { const m = messages.find(x => x.id === id); m.reactions = { ...(m.reactions || {}) }; if (emoji) m.reactions[uid] = emoji; else delete m.reactions[uid]; emit(); },
     async deleteMessage(m) {
       const i = messages.findIndex(x => x.id === m.id); if (i >= 0) messages.splice(i, 1);
       const f = folders.find(x => x.id === (m.albumFid || 'chat-photos')); if (f) { photos[f.id] = photos[f.id].filter(p => p.id !== m.id); syncFolder(f); }

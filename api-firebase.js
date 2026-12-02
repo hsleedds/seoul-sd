@@ -219,6 +219,8 @@ export async function createApi(cfg) {
       }
       return added;
     },
+    // 이모지 반응: reactions.{내 uid} = 이모지 (취소하면 지움)
+    react: (msgId, uid, emoji) => F.updateDoc(F.doc(db, 'messages', msgId), { ['reactions.' + uid]: emoji || F.deleteField() }),
     async deleteMessage(m) {
       await F.deleteDoc(F.doc(db, 'messages', m.id));
       if (m.type === 'image') {
