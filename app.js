@@ -200,12 +200,18 @@ function openViewer(items, index, opts = {}) {
 }
 
 /* ───────── 화면 크기 (아이폰 키보드 대응) ───────── */
+// 갤럭시(크롬)는 키보드가 뜨면 화면 자체가 줄어들고(innerHeight), 아이폰은 보이는 영역(visualViewport)만 줄어듦
+let fullH = 0, lastW = 0;
 function fitViewport() {
   const vv = window.visualViewport;
-  const hgt = vv ? vv.height : window.innerHeight;
+  if (window.innerWidth !== lastW) { lastW = window.innerWidth; fullH = 0; } // 회전·폴더 펼침
+  const ios = isIOS();
+  const hgt = ios && vv ? vv.height : window.innerHeight;
+  fullH = Math.max(fullH, window.innerHeight, vv ? vv.height : 0);
   document.documentElement.style.setProperty('--app-h', hgt + 'px');
-  document.body.classList.toggle('kb', !!vv && window.innerHeight - vv.height > 140);
-  if (vv && vv.offsetTop) window.scrollTo(0, 0);
+  const kb = ios && vv ? window.innerHeight - vv.height > 140 : fullH - hgt > 140;
+  document.body.classList.toggle('kb', kb);
+  if (window.scrollX || window.scrollY || (vv && (vv.offsetTop || vv.offsetLeft))) window.scrollTo(0, 0);
 }
 
 /* ───────── 시작 ───────── */
