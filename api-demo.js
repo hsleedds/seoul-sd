@@ -1,0 +1,125 @@
+// 미리보기(데모) 모드: Firebase 없이 화면을 확인하기 위한 가짜 데이터. 새로고침하면 처음으로 돌아갑니다.
+import { prepareImage, newId } from './util.js';
+
+const art = (c1, c2, label) => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+  `<svg xmlns='http://www.w3.org/2000/svg' width='900' height='675'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='${c1}'/><stop offset='1' stop-color='${c2}'/></linearGradient></defs><rect width='900' height='675' fill='url(#g)'/><circle cx='700' cy='170' r='90' fill='rgba(255,255,255,.18)'/><path d='M0 520 L260 330 L450 470 L620 360 L900 560 L900 675 L0 675Z' fill='rgba(0,0,0,.18)'/><text x='44' y='620' font-family='sans-serif' font-size='38' fill='rgba(255,255,255,.9)'>${label}</text></svg>`);
+
+export async function createApi() {
+  const now = Date.now(), M = 60e3, H = 60 * M, D = 24 * H;
+  const users = [
+    { id: 'me', name: '이혁상', phone: '01020392875', birth: '1975-03-14', status: 'approved', role: 'admin', createdAt: now - 40 * D },
+    { id: 'u2', name: '김도윤', phone: '01011112222', birth: '1975-07-02', status: 'approved', role: 'member', createdAt: now - 39 * D },
+    { id: 'u3', name: '박준서', phone: '01033334444', birth: '1975-12-02', status: 'approved', role: 'member', createdAt: now - 39 * D },
+    { id: 'u4', name: '최현우', phone: '01055556666', birth: '1974-10-21', status: 'approved', role: 'member', createdAt: now - 38 * D },
+    { id: 'u5', name: '정민재', phone: '01077778888', birth: '1975-05-30', status: 'approved', role: 'member', createdAt: now - 37 * D },
+  ];
+  const msg = (uid, text, ago) => ({ id: newId(), uid, name: users.find(u => u.id === uid).name, type: 'text', text, createdAt: now - ago });
+  const messages = [
+    msg('u2', '이번 달 모임 날짜 정해야지', 26 * H),
+    msg('u3', '난 셋째 주 토요일 좋아', 26 * H - 4 * M),
+    msg('u4', '나도 토요일 괜찮음', 26 * H - 3 * M),
+    msg('me', '좋아. 20일 토요일 저녁 7시로 하자. 장소는 강남역 근처로 알아볼게', 25 * H),
+    msg('u5', '👍', 25 * H - 2 * M),
+    msg('u2', '송년회 사진 사진첩에 올려놨어', 50 * M),
+    msg('u3', '오 잘 나왔네 ㅋㅋ', 40 * M),
+  ];
+  messages.push({ id: newId(), uid: 'u4', name: '최현우', type: 'image', url: art('#3d6b8f', '#c9a46b', '제주'), thumb: art('#3d6b8f', '#c9a46b', '제주'), createdAt: now - 12 * M });
+  messages.push(msg('u4', '지난번 제주 사진도 한 장', 11 * M));
+
+  const ph = (uid, c1, c2, label, ago) => { const u = art(c1, c2, label); return { id: newId(), uid, name: users.find(x => x.id === uid).name, url: u, thumb: u, createdAt: now - ago }; };
+  const photos = {
+    f1: [ph('u2', '#1f3a5f', '#b48a4c', '건배', 3 * H), ph('u2', '#4b2e2e', '#d9a066', '단체사진', 3 * H), ph('me', '#22313f', '#7aa6c2', '2차', 2 * H), ph('u3', '#3c2f4f', '#e0b48a', '야경', 2 * H)],
+    f2: [ph('u4', '#2e5e4e', '#a8d0b9', '1번 홀', 9 * D), ph('u4', '#3d6b8f', '#c9a46b', '바다', 9 * D), ph('u5', '#5b7f4a', '#e3d59a', '라운드', 8 * D)],
+    f3: [ph('me', '#6b5b4b', '#d8c3a5', '1994', 20 * D), ph('u3', '#585858', '#bdbdbd', '연건캠퍼스', 20 * D)],
+  };
+  const folders = [
+    { id: 'f1', name: '2026 송년회', uid: 'u2', owner: '김도윤', createdAt: now - 3 * H },
+    { id: 'f2', name: '제주 골프 여행', uid: 'u4', owner: '최현우', createdAt: now - 9 * D },
+    { id: 'f3', name: '학창 시절', uid: 'me', owner: '이혁상', createdAt: now - 20 * D },
+  ];
+  const syncFolder = (f) => { const list = photos[f.id] || []; f.count = list.length; f.cover = list.length ? [...list].sort((a, b) => b.createdAt - a.createdAt)[0].thumb : null; };
+  folders.forEach(syncFolder);
+
+  const dk = (off) => { const t = new Date(now + off * D); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+  const events = [
+    { id: 'e1', title: '12월 정기 모임', date: dk(18), time: '19:00', place: '강남역 근처', memo: '회비 5만 원', uid: 'me', owner: '이혁상' },
+    { id: 'e2', title: '송년 골프', date: dk(9), time: '07:30', place: '용평', memo: '', uid: 'u4', owner: '최현우' },
+    { id: 'e3', title: '김도윤 딸 결혼식', date: dk(31), time: '12:00', place: '신라호텔', memo: '', uid: 'u2', owner: '김도윤' },
+  ];
+  const listeners = new Set();
+  const emit = () => [...listeners].forEach(fn => fn());
+  const watch = (fn) => { listeners.add(fn); setTimeout(fn, 0); return () => listeners.delete(fn); };
+  const wait = (t = 250) => new Promise(r => setTimeout(r, t));
+
+  let authed = null;
+  const authCbs = new Set();
+  const setAuth = (v) => { authed = v; authCbs.forEach(f => f(authed)); };
+
+  return {
+    demo: true,
+    onAuth(cb) { authCbs.add(cb); setTimeout(() => cb(authed), 0); return () => authCbs.delete(cb); },
+    async signIn(phone, pw) {
+      await wait();
+      const u = users.find(x => x.phone === phone);
+      if (u && u.id !== 'me') {
+        if (pw !== (u.pw || '000000')) { const e = new Error(); e.code = 'auth/invalid-credential'; throw e; }
+        setAuth({ uid: u.id, phone });
+      } else setAuth({ uid: 'me', phone: '01020392875' });
+    },
+    async signOut() { setAuth(null); },
+    async changePassword(oldPw, newPw) { await wait(); const u = users.find(x => x.id === authed.uid); u.pw = newPw; u.mustChangePw = false; emit(); },
+
+    watchMe(uid, cb) { return watch(() => { const u = users.find(x => x.id === uid); cb(u ? { ...u } : null); }); },
+    watchMembers(cb) { return watch(() => cb(users.map(u => ({ ...u })))); },
+    async setupAdmin() {},
+    async registerMember({ name, phone, birth }, photoFile) {
+      await wait(400);
+      if (users.some(u => u.phone === phone)) { const e = new Error(); e.code = 'auth/email-already-in-use'; throw e; }
+      const id = newId();
+      users.push({ id, name, phone, birth, photo: null, status: 'approved', role: 'member', mustChangePw: true, createdAt: Date.now() });
+      if (photoFile) await this.setPhoto(id, photoFile);
+      emit();
+      return id;
+    },
+    async updateMember(uid, fields) { Object.assign(users.find(u => u.id === uid), fields); emit(); },
+    async setStatus(uid, status) { users.find(u => u.id === uid).status = status; emit(); },
+    async setPhoto(uid, file) { const { thumb } = await prepareImage(file, 640); users.find(u => u.id === uid).photo = URL.createObjectURL(thumb.blob); emit(); },
+
+    watchEvents(cb) { return watch(() => cb(events.map(e => ({ ...e })))); },
+    async addEvent(me, data) { events.push({ id: newId(), ...data, uid: me.id, owner: me.name }); emit(); },
+    async updateEvent(id, data) { Object.assign(events.find(e => e.id === id), data); emit(); },
+    async deleteEvent(id) { const i = events.findIndex(e => e.id === id); if (i >= 0) events.splice(i, 1); emit(); },
+    watchMessages(cb) { return watch(() => cb(messages.slice())); },
+    async sendText(me, text) { messages.push({ id: newId(), uid: me.id, name: me.name, type: 'text', text, createdAt: Date.now() }); emit(); },
+    async sendImage(me, file) {
+      const { full, thumb } = await prepareImage(file);
+      messages.push({ id: newId(), uid: me.id, name: me.name, type: 'image', url: URL.createObjectURL(full.blob), thumb: URL.createObjectURL(thumb.blob), createdAt: Date.now() });
+      emit();
+    },
+    async deleteMessage(m) { const i = messages.findIndex(x => x.id === m.id); if (i >= 0) messages.splice(i, 1); emit(); },
+
+    watchFolders(cb) { return watch(() => cb([...folders].sort((a, b) => b.createdAt - a.createdAt).map(f => ({ ...f })))); },
+    async createFolder(me, name) { folders.push({ id: newId(), name, uid: me.id, owner: me.name, count: 0, cover: null, createdAt: Date.now() }); emit(); },
+    async renameFolder(id, name) { folders.find(f => f.id === id).name = name; emit(); },
+    async deleteFolder(f) { const i = folders.findIndex(x => x.id === f.id); if (i >= 0) folders.splice(i, 1); delete photos[f.id]; emit(); },
+    watchPhotos(fid, cb) { return watch(() => cb([...(photos[fid] || [])].sort((a, b) => b.createdAt - a.createdAt))); },
+    async uploadPhotos(me, fid, files, onProgress) {
+      let done = 0;
+      for (const file of files) {
+        let err = null;
+        try {
+          const { full, thumb } = await prepareImage(file);
+          (photos[fid] ||= []).push({ id: newId(), uid: me.id, name: me.name, url: URL.createObjectURL(full.blob), thumb: URL.createObjectURL(thumb.blob), createdAt: Date.now() });
+          syncFolder(folders.find(f => f.id === fid));
+          emit();
+        } catch (e) { err = e; }
+        onProgress(++done, files.length, err);
+      }
+    },
+    async deletePhoto(fid, p) {
+      photos[fid] = (photos[fid] || []).filter(x => x.id !== p.id);
+      syncFolder(folders.find(f => f.id === fid));
+      emit();
+    },
+  };
+}
