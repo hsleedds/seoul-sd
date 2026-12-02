@@ -88,7 +88,7 @@ function errMsg(e) {
     'auth/requires-recent-login': '다시 로그인한 뒤 시도해 주세요',
     'permission-denied': '권한이 없습니다', 'storage/unauthorized': '권한이 없습니다',
   };
-  return map[c] || (e?.message && !c ? e.message : '오류가 발생했습니다. 다시 시도해 주세요');
+  return map[c] || (e?.message && !c ? e.message : `오류가 발생했습니다 (${c || '알 수 없음'})`);
 }
 function toast(msg) {
   document.querySelector('.toast')?.remove();
