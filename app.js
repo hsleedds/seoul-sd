@@ -1,0 +1,750 @@
+import { GROUP_NAME, firebaseConfig } from './firebase-config.js';
+import { ICON } from './icons.js';
+
+const DEMO = !firebaseConfig;
+const app = document.getElementById('app');
+
+let api = null;
+let me = null;
+let shell = null;
+let deferredPrompt = null;
+const _t = new Date();
+const state = { view: 'chat', messages: [], members: [], folders: [], openFolder: null, photos: [], events: [],
+  cal: { y: _t.getFullYear(), m: _t.getMonth(), sel: null } };
+const subs = { me: null, messages: null, members: null, folders: null, photos: null, events: null };
+let authUser = null;
+const DEFAULT_PW = '000000';
+const MAX_PHOTOS = 20; // 한 번에 올릴 수 있는 사진 수
+function limitFiles(files) {
+  if (files.length <= MAX_PHOTOS) return files;
+  ask(`한 번에 ${MAX_PHOTOS}장까지 올릴 수 있습니다.\n고르신 ${files.length}장 중 앞의 ${MAX_PHOTOS}장만 올립니다. 나머지는 한 번 더 올려 주세요.`);
+  return files.slice(0, MAX_PHOTOS);
+}
+
+/* ───────── 작은 도우미 ───────── */
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === 'value') el.value = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) {
+    if (c == null || c === false) continue;
+    el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+function ic(name, cls = 'ic') { const s = h('span', { class: cls }); s.innerHTML = ICON[name]; return s; }
+function unsub(k) { if (subs[k]) { subs[k](); subs[k] = null; } }
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isTouch = () => matchMedia('(pointer: coarse)').matches;
+
+function fmtPhone(v) {
+  const d = String(v || '').replace(/\D/g, '').slice(0, 11);
+  if (d.length < 4) return d;
+  if (d.length < 8) return d.slice(0, 3) + '-' + d.slice(3);
+  if (d.length === 10) return d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6);
+  return d.slice(0, 3) + '-' + d.slice(3, 7) + '-' + d.slice(7);
+}
+const WD = ['일', '월', '화', '수', '목', '금', '토'];
+const dayKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+const fmtDay = (d) => `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 ${WD[d.getDay()]}요일`;
+function fmtTime(d) { const hh = d.getHours(), mm = String(d.getMinutes()).padStart(2, '0'); return `${hh < 12 ? '오전' : '오후'} ${hh % 12 || 12}:${mm}`; }
+function fmtDate(ms) {
+  if (!ms) return '';
+  const d = new Date(ms), n = new Date();
+  return (d.getFullYear() === n.getFullYear() ? '' : `${d.getFullYear()}년 `) + `${d.getMonth() + 1}월 ${d.getDate()}일`;
+}
+const PALETTE = ['#2463b8', '#b07a3c', '#3f8a6e', '#8a4f7d', '#c0564a', '#4d6a8f', '#7a6a3a'];
+function avatar(u, size = '') {
+  const name = (u && u.name) || '?';
+  if (u && u.photo) return h('div', { class: 'av ph ' + size }, h('img', { src: u.photo, alt: '' }));
+  let x = 0; for (const c of name) x = (x * 31 + c.charCodeAt(0)) >>> 0;
+  return h('div', { class: 'av ' + size, style: `background:${PALETTE[x % PALETTE.length]}` }, name.slice(-2));
+}
+const memberById = (id) => state.members.find((u) => u.id === id);
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const parseYmd = (k) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+function fmtBirth(b) { if (!b) return ''; const [, m, d] = b.split('-').map(Number); return `생일 ${m}월 ${d}일`; }
+function fmtHM(t) { const [hh, mm] = t.split(':').map(Number); return `${hh < 12 ? '오전' : '오후'} ${hh % 12 || 12}:${String(mm).padStart(2, '0')}`; }
+function errMsg(e) {
+  const c = e?.code || '';
+  const bad = '번호 또는 비밀번호가 맞지 않습니다';
+  const map = {
+    'auth/invalid-credential': bad, 'auth/invalid-login-credentials': bad, 'auth/wrong-password': bad, 'auth/user-not-found': bad,
+    'auth/email-already-in-use': '이미 등록된 번호입니다',
+    'auth/weak-password': '비밀번호는 6자 이상이어야 합니다',
+    'auth/too-many-requests': '시도가 너무 많습니다. 잠시 후 다시 해 주세요',
+    'auth/network-request-failed': '인터넷 연결을 확인해 주세요',
+    'auth/requires-recent-login': '다시 로그인한 뒤 시도해 주세요',
+    'permission-denied': '권한이 없습니다', 'storage/unauthorized': '권한이 없습니다',
+  };
+  return map[c] || (e?.message && !c ? e.message : '오류가 발생했습니다. 다시 시도해 주세요');
+}
+function toast(msg) {
+  document.querySelector('.toast')?.remove();
+  const t = h('div', { class: 'toast' }, msg);
+  document.body.append(t);
+  setTimeout(() => t.classList.add('out'), 2200);
+  setTimeout(() => t.remove(), 2600);
+}
+function onLongPress(el, cb) {
+  let timer = null, fired = 0, sx = 0, sy = 0;
+  const fire = (e) => { if (Date.now() - fired < 900) return; fired = Date.now(); navigator.vibrate?.(12); cb(e); };
+  const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  el.addEventListener('touchstart', (e) => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; timer = setTimeout(() => { timer = null; fire(e); }, 500); }, { passive: true });
+  el.addEventListener('touchmove', (e) => { const t = e.touches[0]; if (Math.abs(t.clientX - sx) > 8 || Math.abs(t.clientY - sy) > 8) cancel(); }, { passive: true });
+  el.addEventListener('touchend', cancel);
+  el.addEventListener('touchcancel', cancel);
+  el.addEventListener('contextmenu', (e) => { e.preventDefault(); cancel(); fire(e); });
+}
+
+/* ───────── 팝업 ───────── */
+function sheet(title, actions) {
+  const close = () => ov.remove();
+  const ov = h('div', { class: 'overlay bottom', onclick: (e) => { if (e.target === ov) close(); } },
+    h('div', { class: 'sheet' },
+      title ? h('div', { class: 'sheet-title' }, title) : null,
+      ...actions.filter(Boolean).map((a) => h('button', { class: 'sheet-btn' + (a.danger ? ' danger' : ''), onclick: () => { close(); a.run(); } }, a.label)),
+      h('button', { class: 'sheet-btn cancel', onclick: close }, '취소')));
+  document.body.append(ov);
+}
+function dialog(title, fields, okLabel = '확인') {
+  return new Promise((resolve) => {
+    const inputs = fields.map((f) => h('input', { class: 'field light', type: f.type || 'text', placeholder: f.placeholder || '', value: f.value || '', maxlength: f.max || 40, autocomplete: f.autocomplete || 'off' }));
+    const rows = fields.map((f, i) => [f.label ? h('label', { class: 'dl' }, f.label) : null, inputs[i]]);
+    const err = h('div', { class: 'err dark' });
+    const close = (v) => { ov.remove(); resolve(v); };
+    const ov = h('div', { class: 'overlay', onclick: (e) => { if (e.target === ov) close(null); } },
+      h('form', {
+        class: 'dialog', onsubmit: (e) => {
+          e.preventDefault();
+          const vals = inputs.map((i) => i.value.trim());
+          for (let i = 0; i < fields.length; i++) { const msg = fields[i].check?.(vals[i], vals); if (msg) { err.textContent = msg; return; } }
+          close(vals);
+        },
+      }, h('h3', {}, title), ...rows.flat(), err,
+      h('div', { class: 'dlg-act' }, h('button', { type: 'button', class: 'btn-ghost', onclick: () => close(null) }, '취소'), h('button', { type: 'submit', class: 'btn-sm' }, okLabel))));
+    document.body.append(ov);
+    if (fields[0] && !fields[0].noFocus) setTimeout(() => inputs[0]?.focus(), 60);
+  });
+}
+const need = (msg) => (v) => (v ? '' : msg);
+function ask(message, okLabel = '확인') {
+  return new Promise((resolve) => {
+    const close = (v) => { ov.remove(); resolve(v); };
+    const ov = h('div', { class: 'overlay', onclick: (e) => { if (e.target === ov) close(false); } },
+      h('div', { class: 'dialog' }, h('p', { class: 'dlg-msg' }, message),
+        h('div', { class: 'dlg-act' }, h('button', { class: 'btn-ghost', onclick: () => close(false) }, '취소'),
+          h('button', { class: 'btn-sm' + (okLabel === '확인' ? '' : ' danger'), onclick: () => close(true) }, okLabel))));
+    document.body.append(ov);
+  });
+}
+
+/* ───────── 사진 보기 ───────── */
+function openViewer(items, index, opts = {}) {
+  items = items.slice();
+  let i = index;
+  const img = h('img', { class: 'lb-img', alt: '' });
+  const counter = h('div', { class: 'lb-count' });
+  const meta = h('div', { class: 'lb-meta' });
+  const prev = h('button', { class: 'lb-nav l', 'aria-label': '이전', onclick: (e) => { e.stopPropagation(); go(-1); } }, ic('left'));
+  const next = h('button', { class: 'lb-nav r', 'aria-label': '다음', onclick: (e) => { e.stopPropagation(); go(1); } }, ic('right'));
+  const del = opts.onDelete ? h('button', {
+    class: 'lb-btn', 'aria-label': '삭제', onclick: async () => {
+      if (!(await ask('이 사진을 삭제할까요?', '삭제'))) return;
+      const it = items[i];
+      try { await opts.onDelete(it); } catch (e) { toast(errMsg(e)); return; }
+      items.splice(i, 1);
+      if (!items.length) return close();
+      i = Math.min(i, items.length - 1); show();
+    },
+  }, ic('trash')) : null;
+  const openBtn = h('a', { class: 'lb-btn', 'aria-label': '원본 보기', target: '_blank', rel: 'noopener' }, ic('open'));
+  const ov = h('div', { class: 'lightbox' },
+    h('div', { class: 'lb-top' }, h('button', { class: 'lb-btn', 'aria-label': '닫기', onclick: () => close() }, ic('close')), counter, h('div', { class: 'lb-tools' }, openBtn, del)),
+    h('div', { class: 'lb-stage' }, img, prev, next),
+    h('div', { class: 'lb-bottom' }, meta, h('div', { class: 'lb-hint' }, isIOS() ? '사진을 길게 누르면 저장할 수 있습니다' : '')));
+  function show() {
+    const it = items[i];
+    img.src = it.url;
+    openBtn.href = it.url;
+    counter.textContent = items.length > 1 ? `${i + 1} / ${items.length}` : '';
+    meta.textContent = [it.name, fmtDate(it.createdAt)].filter(Boolean).join(' · ');
+    if (del) del.style.display = opts.canDelete?.(it) ? '' : 'none';
+    prev.style.visibility = i > 0 ? 'visible' : 'hidden';
+    next.style.visibility = i < items.length - 1 ? 'visible' : 'hidden';
+  }
+  function go(d) { const n = i + d; if (n >= 0 && n < items.length) { i = n; show(); } }
+  function close() { ov.remove(); document.removeEventListener('keydown', key); }
+  function key(e) { if (e.key === 'Escape') close(); if (e.key === 'ArrowLeft') go(-1); if (e.key === 'ArrowRight') go(1); }
+  let sx = null, sy = 0;
+  ov.addEventListener('touchstart', (e) => { if (e.touches.length === 1) { sx = e.touches[0].clientX; sy = e.touches[0].clientY; } else sx = null; }, { passive: true });
+  ov.addEventListener('touchend', (e) => {
+    if (sx == null) return;
+    const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) go(dx < 0 ? 1 : -1);
+    else if (dy > 90 && Math.abs(dy) > Math.abs(dx)) close();
+    sx = null;
+  });
+  document.addEventListener('keydown', key);
+  document.body.append(ov);
+  show();
+}
+
+/* ───────── 화면 크기 (아이폰 키보드 대응) ───────── */
+function fitViewport() {
+  const vv = window.visualViewport;
+  const hgt = vv ? vv.height : window.innerHeight;
+  document.documentElement.style.setProperty('--app-h', hgt + 'px');
+  document.body.classList.toggle('kb', !!vv && window.innerHeight - vv.height > 140);
+  if (vv && vv.offsetTop) window.scrollTo(0, 0);
+}
+
+/* ───────── 시작 ───────── */
+async function boot() {
+  document.title = GROUP_NAME;
+  fitViewport();
+  window.visualViewport?.addEventListener('resize', fitViewport);
+  window.visualViewport?.addEventListener('scroll', fitViewport);
+  window.addEventListener('resize', fitViewport);
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPrompt = e; if (state.view === 'members' && shell) renderView(); });
+  document.addEventListener('visibilitychange', () => updateBadges());
+  renderSplash();
+  try {
+    const mod = DEMO ? await import('./api-demo.js') : await import('./api-firebase.js');
+    api = await mod.createApi(firebaseConfig);
+  } catch (e) {
+    console.error(e);
+    renderMessage('연결할 수 없습니다', '인터넷 연결을 확인한 뒤 새로고침해 주세요.', h('button', { class: 'btn-auth', onclick: () => location.reload() }, '새로고침'));
+    return;
+  }
+  api.onAuth((user) => {
+    Object.keys(subs).forEach(unsub);
+    shell = null; me = null; authUser = user; state.view = 'chat'; state.openFolder = null;
+    if (!user) { renderAuth(); return; }
+    renderSplash();
+    subs.me = api.watchMe(user.uid, (profile) => { me = profile; route(); });
+  });
+  if ('serviceWorker' in navigator && location.protocol === 'https:' && !DEMO) navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+function route() {
+  if (!me) { stopData(); renderSetup(); return; }
+  if (me.status !== 'approved') { stopData(); renderMessage('입장할 수 없습니다', '모임 멤버로 등록되어 있지 않습니다. 관리자에게 문의해 주세요.', logoutBtn()); return; }
+  if (me.mustChangePw) { stopData(); renderFirstPw(); return; }
+  if (!shell) { startData(); renderShell(); }
+  else { updateBadges(); if (state.view === 'members' || state.view === 'calendar') renderView(); }
+}
+function stopData() { shell = null; ['messages', 'members', 'folders', 'photos', 'events'].forEach(unsub); }
+function startData() {
+  subs.messages = api.watchMessages((list) => { state.messages = list; if (shell && state.view === 'chat') renderMessages(); updateBadges(); });
+  subs.members = api.watchMembers((list) => {
+    state.members = list;
+    if (!shell) return;
+    if (state.view === 'members' || state.view === 'calendar') renderView();
+    else if (state.view === 'chat') renderMessages();
+  });
+  subs.events = api.watchEvents((list) => { state.events = list; if (shell && state.view === 'calendar') renderView(); });
+  subs.folders = api.watchFolders((list) => {
+    state.folders = list;
+    if (!shell || state.view !== 'photos') return;
+    if (state.openFolder) {
+      const f = list.find((x) => x.id === state.openFolder.id);
+      if (!f) closeFolder(); else { state.openFolder = f; updateFolderHeader(); }
+    } else renderView();
+  });
+}
+
+/* ───────── 로그인 · 처음 설정 ───────── */
+function brandBlock(sub) {
+  return h('div', { class: 'auth-brand' }, h('img', { class: 'logo', src: 'icons/logo-256.png', alt: 'SD' }), h('h1', {}, GROUP_NAME), sub ? h('p', {}, sub) : null);
+}
+function renderSplash() { app.innerHTML = ''; app.append(h('div', { class: 'auth' }, brandBlock(''), h('div', { class: 'spinner' }))); }
+function renderMessage(title, body, ...extra) {
+  app.innerHTML = '';
+  app.append(h('div', { class: 'auth' }, brandBlock(''), h('div', { class: 'notice' }, h('h2', {}, title), h('p', {}, body)), ...extra));
+}
+function logoutBtn() { return h('button', { class: 'btn-text', onclick: () => api.signOut() }, '로그아웃'); }
+function renderAuth() {
+  app.innerHTML = '';
+  const err = h('div', { class: 'err' });
+  const phone = h('input', { class: 'field', placeholder: '010-0000-0000', inputmode: 'numeric', autocomplete: 'username', maxlength: 13 });
+  phone.addEventListener('input', () => { phone.value = fmtPhone(phone.value); });
+  const pw = h('input', { class: 'field', type: 'password', placeholder: '비밀번호', autocomplete: 'current-password', inputmode: 'text' });
+  const btn = h('button', { class: 'btn-auth', type: 'submit' }, '로그인');
+  const form = h('form', {
+    class: 'auth-form', novalidate: true, onsubmit: async (e) => {
+      e.preventDefault();
+      err.textContent = '';
+      const digits = phone.value.replace(/\D/g, '');
+      if (!/^01\d{8,9}$/.test(digits)) { err.textContent = '휴대전화 번호를 정확히 입력해 주세요'; return; }
+      if (!pw.value) { err.textContent = '비밀번호를 입력해 주세요'; return; }
+      btn.disabled = true; btn.textContent = '로그인하는 중…';
+      try { await api.signIn(digits, pw.value); } catch (ex) { err.textContent = errMsg(ex); btn.disabled = false; btn.textContent = '로그인'; }
+    },
+  },
+  h('label', {}, '휴대전화 번호'), phone,
+  h('label', {}, '비밀번호'), pw,
+  err, btn,
+  h('p', { class: 'auth-foot' }, `처음 로그인하실 때 비밀번호는 ${DEFAULT_PW}입니다.`, h('br'), '비밀번호를 잊으셨다면 관리자에게 문의해 주세요.'));
+  app.append(h('div', { class: 'auth' },
+    brandBlock('회원 전용 공간입니다'),
+    DEMO ? h('div', { class: 'demo-note' }, '미리보기 모드 · 아무 번호나 넣으면 관리자로 들어갑니다. 새로 등록한 회원의 번호와 000000을 넣으면 그 회원으로 들어갑니다.') : null,
+    form));
+}
+// 처음 한 번: 관리자 본인 정보 등록 (Firebase 보안 규칙에 적힌 관리자 번호만 성공)
+function renderSetup() {
+  app.innerHTML = '';
+  const err = h('div', { class: 'err' });
+  const name = h('input', { class: 'field', placeholder: '이름', maxlength: 20 });
+  const birth = h('input', { class: 'field', type: 'date' });
+  const btn = h('button', { class: 'btn-auth', type: 'submit' }, '시작하기');
+  app.append(h('div', { class: 'auth' }, brandBlock(''),
+    h('div', { class: 'notice slim' }, h('h2', {}, '처음 설정'), h('p', {}, `${fmtPhone(authUser?.phone)} · 관리자 정보를 입력해 주세요.`)),
+    h('form', {
+      class: 'auth-form', novalidate: true, onsubmit: async (e) => {
+        e.preventDefault();
+        if (!name.value.trim()) { err.textContent = '이름을 입력해 주세요'; return; }
+        btn.disabled = true;
+        try { await api.setupAdmin(name.value.trim(), birth.value); }
+        catch (ex) { console.error(ex); renderMessage('등록되지 않은 번호입니다', '관리자에게 회원 등록을 요청해 주세요.', logoutBtn()); }
+      },
+    }, h('label', {}, '이름'), name, h('label', {}, '생년월일'), birth, err, btn),
+    logoutBtn()));
+}
+function renderFirstPw() {
+  app.innerHTML = '';
+  const err = h('div', { class: 'err' });
+  const p1 = h('input', { class: 'field', type: 'password', placeholder: '6자 이상', autocomplete: 'new-password' });
+  const p2 = h('input', { class: 'field', type: 'password', placeholder: '한 번 더 입력', autocomplete: 'new-password' });
+  const label = '비밀번호 바꾸고 시작하기';
+  const btn = h('button', { class: 'btn-auth', type: 'submit' }, label);
+  const form = h('form', {
+    class: 'auth-form', novalidate: true, onsubmit: async (e) => {
+      e.preventDefault();
+      err.textContent = '';
+      if (p1.value.length < 6) { err.textContent = '비밀번호는 6자 이상이어야 합니다'; return; }
+      if (p1.value === DEFAULT_PW) { err.textContent = '처음 비밀번호와 다른 비밀번호로 정해 주세요'; return; }
+      if (p1.value !== p2.value) { err.textContent = '비밀번호가 서로 다릅니다'; return; }
+      btn.disabled = true; btn.textContent = '바꾸는 중…';
+      try { await api.changePassword(DEFAULT_PW, p1.value); toast('비밀번호를 바꿨습니다'); }
+      catch (ex) { err.textContent = errMsg(ex); btn.disabled = false; btn.textContent = label; }
+    },
+  }, h('label', {}, '새 비밀번호'), p1, h('label', {}, '새 비밀번호 확인'), p2, err, btn);
+  app.append(h('div', { class: 'auth' }, brandBlock(''),
+    h('div', { class: 'notice slim' }, h('h2', {}, `${me.name} 님, 환영합니다`), h('p', {}, `처음 비밀번호(${DEFAULT_PW})를 본인만 아는 비밀번호로 바꿔 주세요.`)),
+    form, logoutBtn()));
+}
+
+/* ───────── 메인 틀 ───────── */
+const TABS = [['chat', '채팅', 'chat'], ['calendar', '일정', 'calendar'], ['photos', '사진첩', 'photo'], ['members', '멤버', 'people']];
+function renderShell() {
+  app.innerHTML = '';
+  const header = h('header', { class: 'top' },
+    h('div', { class: 'brand' }, h('img', { class: 'mono', src: 'icons/logo-256.png', alt: '' }), h('div', { class: 'brand-name' }, GROUP_NAME)),
+    DEMO ? h('span', { class: 'demo-chip' }, '미리보기') : null);
+  const main = h('main', { id: 'view' });
+  const nav = h('nav', { class: 'tabs' }, ...TABS.map(([k, label, icon]) =>
+    h('button', { class: 'tab', 'data-k': k, onclick: () => setView(k) }, h('span', { class: 'tab-ic' }, ic(icon), h('span', { class: 'badge', 'data-badge': k })), h('span', { class: 'tab-label' }, label))));
+  app.append(h('div', { class: 'shell' }, header, main, nav));
+  shell = { header, main, nav };
+  setView(state.view, true);
+}
+function setView(v, force) {
+  if (!force && state.view === v) {
+    if (v === 'photos' && state.openFolder) closeFolder();
+    return;
+  }
+  if (state.view !== v) { unsub('photos'); state.openFolder = null; }
+  state.view = v;
+  shell.nav.querySelectorAll('.tab').forEach((b) => b.classList.toggle('on', b.dataset.k === v));
+  renderView();
+  updateBadges();
+}
+function renderView() {
+  const m = shell.main;
+  m.innerHTML = '';
+  m.className = 'view-' + state.view;
+  if (state.view === 'chat') renderChat(m);
+  else if (state.view === 'calendar') renderCalendar(m);
+  else if (state.view === 'photos') (state.openFolder ? renderFolder(m) : renderFolders(m));
+  else renderMembers(m);
+}
+function setBadge(k, n) {
+  const b = shell?.nav.querySelector(`[data-badge="${k}"]`);
+  if (b) { b.textContent = n > 99 ? '99+' : n || ''; b.classList.toggle('show', n > 0); }
+}
+function updateBadges() {
+  if (!shell || !me) return;
+  let seen = +localStorage.getItem('sd_seen') || 0;
+  const last = state.messages[state.messages.length - 1];
+  if (state.view === 'chat' && document.visibilityState === 'visible' && last && (last.createdAt || 0) > seen) {
+    seen = last.createdAt; localStorage.setItem('sd_seen', String(seen));
+  }
+  setBadge('chat', state.view === 'chat' ? 0 : state.messages.filter((m) => m.uid !== me.id && (m.createdAt || 0) > seen).length);
+}
+
+/* ───────── 채팅 ───────── */
+function renderChat(m) {
+  const list = h('div', { class: 'msgs', id: 'msgs' });
+  const ta = h('textarea', { rows: 1, placeholder: '메시지 입력', enterkeyhint: 'send', maxlength: 2000 });
+  const file = h('input', {
+    type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: async () => {
+      const files = limitFiles([...file.files]); file.value = '';
+      if (!files.length) return;
+      toast(files.length > 1 ? `사진 ${files.length}장을 보내는 중…` : '사진을 보내는 중…');
+      for (const f of files) { try { await api.sendImage(me, f); } catch (e) { console.error(e); toast(errMsg(e)); } }
+    },
+  });
+  const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 120) + 'px'; };
+  const send = async () => {
+    const t = ta.value.trim(); if (!t) return;
+    ta.value = ''; grow(); ta.focus();
+    try { await api.sendText(me, t); } catch (e) { toast(errMsg(e)); ta.value = t; grow(); }
+  };
+  ta.addEventListener('input', grow);
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !isTouch()) { e.preventDefault(); send(); } });
+  const form = h('form', { class: 'composer', onsubmit: (e) => { e.preventDefault(); send(); } },
+    h('button', { type: 'button', class: 'attach', 'aria-label': '사진 보내기', onclick: () => file.click() }, ic('image')),
+    file, ta,
+    h('button', { type: 'submit', class: 'send', 'aria-label': '보내기', onmousedown: (e) => e.preventDefault() }, ic('send')));
+  m.append(h('div', { class: 'chat' }, list, form));
+  renderMessages(true);
+}
+function renderMessages(forceBottom) {
+  const list = document.getElementById('msgs');
+  if (!list) return;
+  const near = list.scrollHeight - list.scrollTop - list.clientHeight < 150;
+  const prevLast = list.dataset.last || '';
+  const lastMsg = state.messages[state.messages.length - 1];
+  const stick = forceBottom || near || (lastMsg && lastMsg.uid === me.id && lastMsg.id !== prevLast);
+  list.dataset.last = lastMsg?.id || '';
+  const keep = list.scrollTop;
+  list.innerHTML = '';
+  if (!state.messages.length) {
+    list.append(h('div', { class: 'empty' }, h('div', { class: 'empty-ic' }, ic('chat')), h('p', {}, '아직 대화가 없습니다'), h('p', { class: 'sub' }, '첫 인사를 남겨 보세요')));
+  }
+  let lastDay = '', lastUid = '', lastTs = 0;
+  const msgs = state.messages;
+  msgs.forEach((msg, idx) => {
+    const ts = msg.createdAt || Date.now();
+    const d = new Date(ts);
+    const k = dayKey(d);
+    if (k !== lastDay) { list.append(h('div', { class: 'day' }, h('span', {}, fmtDay(d)))); lastDay = k; lastUid = ''; }
+    const mine = msg.uid === me.id;
+    const cont = msg.uid === lastUid && ts - lastTs < 5 * 60e3;
+    const nx = msgs[idx + 1];
+    const showTime = !nx || nx.uid !== msg.uid || fmtTime(new Date(nx.createdAt || Date.now())) !== fmtTime(d) || dayKey(new Date(nx.createdAt || Date.now())) !== k;
+    lastUid = msg.uid; lastTs = ts;
+    let bubble;
+    if (msg.type === 'image') {
+      const ratio = msg.w && msg.h ? `aspect-ratio:${msg.w}/${msg.h}` : '';
+      bubble = h('button', { class: 'bubble img', onclick: () => openViewer([{ url: msg.url, name: msg.name, createdAt: msg.createdAt }], 0) },
+        h('img', { src: msg.thumb || msg.url, alt: '사진', style: ratio, onload: () => { if (stick) list.scrollTop = list.scrollHeight; } }));
+    } else bubble = h('div', { class: 'bubble' }, msg.text);
+    onLongPress(bubble, () => msgActions(msg, mine));
+    list.append(h('div', { class: 'row' + (mine ? ' mine' : '') + (cont ? ' cont' : '') },
+      !mine ? (cont ? h('div', { class: 'av sp' }) : avatar(memberById(msg.uid) || { name: msg.name })) : null,
+      h('div', { class: 'col' },
+        !mine && !cont ? h('div', { class: 'who' }, memberById(msg.uid)?.name || msg.name) : null,
+        h('div', { class: 'line' }, bubble, showTime ? h('time', {}, fmtTime(d)) : null))));
+  });
+  list.scrollTop = stick ? list.scrollHeight : keep;
+}
+function msgActions(msg, mine) {
+  sheet(null, [
+    msg.type !== 'image' ? { label: '복사', run: () => navigator.clipboard?.writeText(msg.text).then(() => toast('복사했습니다')).catch(() => toast('복사할 수 없습니다')) } : null,
+    msg.type === 'image' ? { label: '크게 보기', run: () => openViewer([{ url: msg.url, name: msg.name, createdAt: msg.createdAt }], 0) } : null,
+    (mine || me.role === 'admin') ? { label: '삭제', danger: true, run: async () => { if (await ask('메시지를 삭제할까요?', '삭제')) { try { await api.deleteMessage(msg); } catch (e) { toast(errMsg(e)); } } } } : null,
+  ]);
+}
+
+/* ───────── 사진첩 ───────── */
+function renderFolders(m) {
+  const grid = h('div', { class: 'folders' });
+  if (!state.folders.length) {
+    grid.append(h('div', { class: 'empty' }, h('div', { class: 'empty-ic' }, ic('folder')), h('p', {}, '아직 폴더가 없습니다'), h('p', { class: 'sub' }, '"새 폴더"로 모임별 사진을 정리해 보세요')));
+  }
+  for (const f of state.folders) {
+    grid.append(h('button', { class: 'folder', onclick: () => openFolder(f) },
+      h('div', { class: 'cover' }, f.cover ? h('img', { src: f.cover, alt: '', loading: 'lazy' }) : ic('folder', 'ic cover-ic')),
+      h('div', { class: 'f-name' }, f.name),
+      h('div', { class: 'f-count' }, `사진 ${f.count || 0}장`)));
+  }
+  m.append(h('div', { class: 'pad' },
+    h('div', { class: 'sec-head' }, h('h2', {}, '사진첩'), h('button', { class: 'btn-sm', onclick: newFolder }, ic('plus'), '새 폴더')),
+    grid));
+}
+async function newFolder() {
+  const v = await dialog('새 폴더', [{ placeholder: '예: 2026 송년회', max: 30, check: need('폴더 이름을 입력해 주세요') }], '만들기');
+  if (!v) return;
+  try { await api.createFolder(me, v[0]); } catch (e) { toast(errMsg(e)); }
+}
+function openFolder(f) {
+  state.openFolder = f; state.photos = [];
+  renderView();
+  unsub('photos');
+  subs.photos = api.watchPhotos(f.id, (list) => { state.photos = list; renderPhotoGrid(); });
+}
+function closeFolder() { unsub('photos'); state.openFolder = null; state.photos = []; if (shell && state.view === 'photos') renderView(); }
+const canEditFolder = (f) => f.uid === me.id || me.role === 'admin';
+function renderFolder(m) {
+  const f = state.openFolder;
+  const input = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: () => { const files = limitFiles([...input.files]); input.value = ''; if (files.length) upload(f, files); } });
+  m.append(h('div', { class: 'pad' },
+    h('div', { class: 'folder-head' },
+      h('button', { class: 'icon-btn', 'aria-label': '뒤로', onclick: closeFolder }, ic('back')),
+      h('div', { class: 'fh-text' }, h('h2', { id: 'fhName' }, f.name), h('div', { class: 'sub', id: 'fhCount' }, `사진 ${f.count || 0}장 · ${f.owner || ''} 만듦`)),
+      canEditFolder(f) ? h('button', { class: 'icon-btn', 'aria-label': '폴더 메뉴', onclick: () => folderMenu(f) }, ic('more')) : null),
+    h('button', { class: 'btn-primary', onclick: () => input.click() }, ic('plus'), `사진 올리기 (한 번에 ${MAX_PHOTOS}장까지)`),
+    input,
+    h('div', { id: 'uprog' }),
+    h('div', { class: 'grid', id: 'pgrid' })));
+  renderPhotoGrid();
+}
+function updateFolderHeader() {
+  const f = state.openFolder, n = document.getElementById('fhName');
+  if (!n) return;
+  n.textContent = f.name;
+  document.getElementById('fhCount').textContent = `사진 ${f.count || 0}장 · ${f.owner || ''} 만듦`;
+}
+function renderPhotoGrid() {
+  const g = document.getElementById('pgrid');
+  if (!g) return;
+  g.innerHTML = '';
+  if (!state.photos.length) { g.append(h('div', { class: 'empty small' }, h('p', { class: 'sub' }, '아직 사진이 없습니다'))); return; }
+  const f = state.openFolder;
+  const opts = { canDelete: (p) => p.uid === me.id || me.role === 'admin' || f.uid === me.id, onDelete: (p) => api.deletePhoto(f.id, p) };
+  state.photos.forEach((p, i) => g.append(h('button', { class: 'cell', onclick: () => openViewer(state.photos, i, opts) }, h('img', { src: p.thumb || p.url, alt: '', loading: 'lazy' }))));
+}
+async function upload(f, files) {
+  const box = document.getElementById('uprog');
+  const bar = h('div', { class: 'bar-in' });
+  const count = h('span', {}, `0 / ${files.length}`);
+  const prog = h('div', { class: 'prog' }, h('div', { class: 'prog-top' }, h('span', {}, '사진 올리는 중… 화면을 닫지 마세요'), count), h('div', { class: 'bar' }, bar));
+  box?.append(prog);
+  let fail = 0;
+  await api.uploadPhotos(me, f.id, files, (done, total, err) => {
+    if (err) fail++;
+    count.textContent = `${done} / ${total}`;
+    bar.style.width = (done / total) * 100 + '%';
+  });
+  prog.remove();
+  toast(fail ? `${files.length - fail}장 올림 · ${fail}장 실패` : `사진 ${files.length}장을 올렸습니다`);
+}
+function folderMenu(f) {
+  sheet(f.name, [
+    { label: '이름 바꾸기', run: async () => { const v = await dialog('폴더 이름 바꾸기', [{ value: f.name, max: 30, check: need('폴더 이름을 입력해 주세요') }]); if (v) api.renameFolder(f.id, v[0]).catch((e) => toast(errMsg(e))); } },
+    { label: '폴더 삭제', danger: true, run: async () => {
+      if (!(await ask(`"${f.name}" 폴더와 안의 사진 ${f.count || 0}장을 모두 삭제할까요?\n되돌릴 수 없습니다.`, '삭제'))) return;
+      try { await api.deleteFolder(f); toast('폴더를 삭제했습니다'); closeFolder(); } catch (e) { toast(errMsg(e)); }
+    } },
+  ]);
+}
+
+/* ───────── 일정 (달력) ───────── */
+const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+function birthdaysFor(y, m, d) {
+  return state.members.filter((u) => u.status === 'approved' && u.birth).filter((u) => {
+    let [, bm, bd] = u.birth.split('-').map(Number);
+    if (bm === 2 && bd === 29 && !isLeap(y)) bd = 28;
+    return bm === m && bd === d;
+  });
+}
+const eventsOn = (key) => state.events.filter((e) => e.date === key).sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+function renderCalendar(m) {
+  const c = state.cal;
+  if (!c.sel) c.sel = ymd(new Date());
+  const startW = new Date(c.y, c.m, 1).getDay();
+  const days = new Date(c.y, c.m + 1, 0).getDate();
+  const todayK = ymd(new Date());
+  const move = (n) => { const d = new Date(c.y, c.m + n, 1); c.y = d.getFullYear(); c.m = d.getMonth(); c.sel = ymd(d); renderView(); };
+  const head = h('div', { class: 'cal-head' },
+    h('button', { class: 'icon-btn', 'aria-label': '이전 달', onclick: () => move(-1) }, ic('left')),
+    h('div', { class: 'cal-title' }, `${c.y}년 ${c.m + 1}월`),
+    h('button', { class: 'icon-btn', 'aria-label': '다음 달', onclick: () => move(1) }, ic('right')),
+    h('button', { class: 'btn-ghost today-btn', onclick: () => { const t = new Date(); c.y = t.getFullYear(); c.m = t.getMonth(); c.sel = ymd(t); renderView(); } }, '오늘'));
+  const grid = h('div', { class: 'cal-grid' }, ...WD.map((w, i) => h('div', { class: 'cal-wd' + (i === 0 ? ' sun' : i === 6 ? ' sat' : '') }, w)));
+  for (let i = 0; i < startW; i++) grid.append(h('div', { class: 'cal-cell blank' }));
+  for (let d = 1; d <= days; d++) {
+    const key = ymd(new Date(c.y, c.m, d));
+    const wd = (startW + d - 1) % 7;
+    const items = [
+      ...birthdaysFor(c.y, c.m + 1, d).map((u) => h('div', { class: 'chip bd' }, u.name)),
+      ...eventsOn(key).map((e) => h('div', { class: 'chip ev' }, e.title)),
+    ];
+    grid.append(h('button', {
+      class: 'cal-cell' + (key === todayK ? ' today' : '') + (key === c.sel ? ' sel' : '') + (wd === 0 ? ' sun' : wd === 6 ? ' sat' : ''),
+      onclick: () => { c.sel = key; renderView(); },
+    }, h('span', { class: 'cal-num' }, d), ...items.slice(0, 3), items.length > 3 ? h('div', { class: 'chip more' }, `+${items.length - 3}`) : null));
+  }
+  for (let i = startW + days; i % 7; i++) grid.append(h('div', { class: 'cal-cell blank' }));
+
+  const sd = parseYmd(c.sel);
+  const bds = birthdaysFor(sd.getFullYear(), sd.getMonth() + 1, sd.getDate());
+  const evs = eventsOn(c.sel);
+  const detail = h('div', { class: 'day-detail' },
+    h('div', { class: 'dd-head' }, h('h3', {}, `${sd.getMonth() + 1}월 ${sd.getDate()}일 ${WD[sd.getDay()]}요일`),
+      h('button', { class: 'btn-sm', onclick: () => editEvent(null, c.sel) }, ic('plus'), '일정 추가')),
+    !bds.length && !evs.length ? h('div', { class: 'sub dd-empty' }, '이 날은 일정이 없습니다') : null,
+    ...bds.map((u) => h('div', { class: 'dd-item bd' }, avatar(u, 'sm'),
+      h('div', { class: 'dd-main' }, h('div', { class: 'dd-title' }, `${u.name} 생일`), h('div', { class: 'sub' }, `${u.birth.slice(0, 4)}년생`)))),
+    ...evs.map((e) => h('button', { class: 'dd-item ev', onclick: () => eventActions(e) },
+      h('div', { class: 'dd-time' }, e.time ? fmtHM(e.time) : '하루 종일'),
+      h('div', { class: 'dd-main' }, h('div', { class: 'dd-title' }, e.title),
+        e.place ? h('div', { class: 'sub' }, e.place) : null,
+        e.memo ? h('div', { class: 'sub memo' }, e.memo) : null,
+        h('div', { class: 'sub tiny' }, `${memberById(e.uid)?.name || e.owner || ''} 등록`)))));
+  m.append(h('div', { class: 'pad cal' }, head, grid, detail));
+}
+async function editEvent(ev, dateKey) {
+  const v = await dialog(ev ? '일정 수정' : '일정 추가', [
+    { label: '제목', placeholder: '예: 12월 정기 모임', value: ev?.title, max: 40, check: need('제목을 입력해 주세요') },
+    { label: '날짜', type: 'date', value: ev?.date || dateKey, check: need('날짜를 골라 주세요'), noFocus: true },
+    { label: '시간 (비워 두면 하루 종일)', type: 'time', value: ev?.time || '' },
+    { label: '장소', placeholder: '예: 강남역 ○○식당', value: ev?.place, max: 60 },
+    { label: '메모', placeholder: '회비, 준비물 등', value: ev?.memo, max: 200 },
+  ], ev ? '저장' : '추가');
+  if (!v) return;
+  const data = { title: v[0], date: v[1], time: v[2], place: v[3], memo: v[4] };
+  try {
+    if (ev) await api.updateEvent(ev.id, data); else await api.addEvent(me, data);
+    const d = parseYmd(data.date); state.cal.y = d.getFullYear(); state.cal.m = d.getMonth(); state.cal.sel = data.date;
+    if (state.view === 'calendar') renderView();
+    toast(ev ? '일정을 고쳤습니다' : '일정을 추가했습니다');
+  } catch (e) { toast(errMsg(e)); }
+}
+function eventActions(e) {
+  if (!(e.uid === me.id || me.role === 'admin')) return;
+  sheet(e.title, [
+    { label: '수정', run: () => editEvent(e) },
+    { label: '삭제', danger: true, run: async () => { if (await ask(`"${e.title}" 일정을 삭제할까요?`, '삭제')) api.deleteEvent(e.id).catch((x) => toast(errMsg(x))); } },
+  ]);
+}
+
+/* ───────── 멤버 ───────── */
+function memberRow(u, admin) {
+  const bdToday = u.birth && u.birth.slice(5) === ymd(new Date()).slice(5);
+  return h('div', { class: 'item' }, avatar(u),
+    h('div', { class: 'it-main' },
+      h('div', { class: 'it-name' }, u.name, u.role === 'admin' ? h('span', { class: 'tag' }, '관리자') : null, u.id === me.id ? h('span', { class: 'tag me' }, '나') : null, bdToday ? h('span', { class: 'tag bd' }, '오늘 생일') : null),
+      h('div', { class: 'sub' }, h('span', { class: 'nw' }, fmtPhone(u.phone)), u.birth ? ' · ' : null, u.birth ? h('span', { class: 'nw' }, fmtBirth(u.birth)) : null),
+      admin && u.mustChangePw && u.status === 'approved' ? h('div', { class: 'sub tiny warn' }, '아직 첫 로그인 전') : null),
+    u.id !== me.id && u.status === 'approved' ? h('a', { class: 'icon-btn call', href: 'tel:' + u.phone, 'aria-label': `${u.name}에게 전화` }, ic('phone')) : null,
+    admin && u.id !== me.id ? h('button', { class: 'icon-btn', 'aria-label': '회원 메뉴', onclick: () => memberMenu(u) }, ic('more')) : null);
+}
+function renderMembers(m) {
+  const admin = me.role === 'admin';
+  const byName = (a, b) => (a.role === 'admin' ? -1 : 0) - (b.role === 'admin' ? -1 : 0) || a.name.localeCompare(b.name, 'ko');
+  const active = state.members.filter((u) => u.status === 'approved').sort(byName);
+  const removed = state.members.filter((u) => u.status !== 'approved').sort(byName);
+  const wrap = h('div', { class: 'pad' });
+
+  wrap.append(h('div', { class: 'me-card' }, avatar(me, 'lg'),
+    h('div', { class: 'me-info' }, h('div', { class: 'me-name' }, me.name, admin ? h('span', { class: 'tag' }, '관리자') : null),
+      h('div', { class: 'sub light' }, h('span', { class: 'nw' }, fmtPhone(me.phone)), me.birth ? ' · ' : null, me.birth ? h('span', { class: 'nw' }, fmtBirth(me.birth)) : null)),
+    h('button', { class: 'icon-btn light', 'aria-label': '내 정보 메뉴', onclick: meMenu }, ic('more'))));
+
+  wrap.append(h('div', { class: 'sec-row' }, h('h3', { class: 'sec' }, '멤버 ', h('b', {}, active.length)),
+    admin ? h('button', { class: 'btn-sm', onclick: () => memberForm(null) }, ic('plus'), '회원 등록') : null));
+  wrap.append(h('div', { class: 'list' }, ...active.map((u) => memberRow(u, admin))));
+  if (admin && removed.length) {
+    wrap.append(h('h3', { class: 'sec' }, '내보낸 회원 ', h('b', {}, removed.length)));
+    wrap.append(h('div', { class: 'list dim' }, ...removed.map((u) => memberRow(u, admin))));
+  }
+  const inst = installCard();
+  if (inst) wrap.append(inst);
+  m.append(wrap);
+}
+function memberForm(u) {
+  const isNew = !u;
+  let photoFile = null;
+  const pv = h('div', { class: 'pf-photo' }, u?.photo ? h('img', { src: u.photo, alt: '' }) : ic('people', 'ic pf-ic'));
+  const file = h('input', {
+    type: 'file', accept: 'image/*', hidden: true, onchange: () => {
+      const f = file.files[0]; if (!f) return;
+      photoFile = f; pv.innerHTML = ''; pv.append(h('img', { src: URL.createObjectURL(f), alt: '' }));
+    },
+  });
+  const name = h('input', { class: 'field light', placeholder: '이름', value: u?.name || '', maxlength: 20, autocomplete: 'off' });
+  const phone = h('input', { class: 'field light', placeholder: '010-0000-0000', inputmode: 'numeric', value: u ? fmtPhone(u.phone) : '', maxlength: 13, disabled: !isNew, autocomplete: 'off' });
+  phone.addEventListener('input', () => { phone.value = fmtPhone(phone.value); });
+  const birth = h('input', { class: 'field light', type: 'date', value: u?.birth || '', max: ymd(new Date()) });
+  const err = h('div', { class: 'err dark' });
+  const okLabel = isNew ? '등록' : '저장';
+  const btn = h('button', { type: 'submit', class: 'btn-sm' }, okLabel);
+  const close = () => ov.remove();
+  const ov = h('div', { class: 'overlay' }, h('form', {
+    class: 'dialog', novalidate: true, onsubmit: async (e) => {
+      e.preventDefault();
+      err.textContent = '';
+      const nm = name.value.trim(), ph = phone.value.replace(/\D/g, ''), bd = birth.value;
+      if (!nm) { err.textContent = '이름을 입력해 주세요'; return; }
+      if (isNew && !/^01\d{8,9}$/.test(ph)) { err.textContent = '휴대전화 번호를 정확히 입력해 주세요'; return; }
+      btn.disabled = true; btn.textContent = isNew ? '등록하는 중…' : '저장하는 중…';
+      try {
+        if (isNew) { await api.registerMember({ name: nm, phone: ph, birth: bd }, photoFile); toast(`${nm} 님 등록 완료 · 처음 비밀번호 ${DEFAULT_PW}`); }
+        else { await api.updateMember(u.id, { name: nm, birth: bd }); if (photoFile) await api.setPhoto(u.id, photoFile, u.photoPath); toast('저장했습니다'); }
+        close();
+      } catch (ex) { console.error(ex); err.textContent = errMsg(ex); btn.disabled = false; btn.textContent = okLabel; }
+    },
+  },
+  h('h3', {}, isNew ? '회원 등록' : '회원 정보 수정'),
+  h('button', { type: 'button', class: 'pf-pick', onclick: () => file.click() }, pv, h('span', { class: 'pf-label' }, u?.photo ? '사진 바꾸기' : '사진 넣기')), file,
+  h('label', { class: 'dl' }, '이름'), name,
+  h('label', { class: 'dl' }, isNew ? '휴대전화 번호' : '휴대전화 번호 (로그인 아이디라 바꿀 수 없음)'), phone,
+  h('label', { class: 'dl' }, '생년월일'), birth,
+  isNew ? h('p', { class: 'sub dl-note' }, `처음 비밀번호는 ${DEFAULT_PW}입니다. 처음 로그인할 때 본인이 새 비밀번호로 바꿉니다.`) : null,
+  err,
+  h('div', { class: 'dlg-act' }, h('button', { type: 'button', class: 'btn-ghost', onclick: close }, '취소'), btn)));
+  document.body.append(ov);
+}
+function pickPhoto(cb) {
+  const f = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { const x = f.files[0]; f.remove(); if (x) cb(x); } });
+  document.body.append(f); // 아이폰은 화면에 붙어 있는 입력칸만 열 수 있음
+  f.click();
+}
+function memberMenu(u) {
+  sheet(u.name, [
+    { label: '정보 수정', run: () => memberForm(u) },
+    u.status === 'approved'
+      ? { label: '모임에서 내보내기', danger: true, run: () => decide(u, 'removed') }
+      : { label: '다시 멤버로 들이기', run: () => decide(u, 'approved') },
+  ]);
+}
+async function decide(u, status) {
+  if (status === 'removed' && !(await ask(`${u.name} 님을 모임에서 내보낼까요?\n나중에 다시 들일 수 있습니다.`, '내보내기'))) return;
+  try { await api.setStatus(u.id, status); toast('처리했습니다'); } catch (e) { toast(errMsg(e)); }
+}
+function meMenu() {
+  sheet(me.name, [
+    { label: '프로필 사진 바꾸기', run: () => pickPhoto(async (f) => { toast('사진을 올리는 중…'); try { await api.setPhoto(me.id, f, me.photoPath); toast('사진을 바꿨습니다'); } catch (e) { toast(errMsg(e)); } }) },
+    { label: '비밀번호 바꾸기', run: async () => {
+      const v = await dialog('비밀번호 바꾸기', [
+        { type: 'password', placeholder: '지금 비밀번호', autocomplete: 'current-password', check: need('지금 비밀번호를 입력해 주세요') },
+        { type: 'password', placeholder: '새 비밀번호 (6자 이상)', autocomplete: 'new-password', check: (x) => (x.length >= 6 ? '' : '새 비밀번호는 6자 이상이어야 합니다') },
+        { type: 'password', placeholder: '새 비밀번호 확인', autocomplete: 'new-password', check: (x, all) => (x === all[1] ? '' : '새 비밀번호가 서로 다릅니다') },
+      ], '바꾸기');
+      if (!v) return;
+      try { await api.changePassword(v[0], v[1]); toast('비밀번호를 바꿨습니다'); } catch (e) { toast(errMsg(e)); }
+    } },
+    { label: '로그아웃', danger: true, run: async () => { if (await ask('로그아웃할까요?', '로그아웃')) api.signOut(); } },
+  ]);
+}
+function installCard() {
+  if (isStandalone()) return null;
+  const ios = isIOS();
+  return h('div', { class: 'install' },
+    h('img', { class: 'in-logo', src: 'icons/logo-256.png', alt: '' }),
+    h('div', { class: 'in-text' },
+      h('div', { class: 'in-title' }, '홈 화면에 추가하기'),
+      h('div', { class: 'sub' }, ios ? 'Safari 아래쪽 공유 버튼을 누르고 "홈 화면에 추가"를 고르세요.' : deferredPrompt ? '앱처럼 바로 열 수 있습니다.' : '브라우저 메뉴(⋮)에서 "홈 화면에 추가"를 고르세요.')),
+    !ios && deferredPrompt ? h('button', { class: 'btn-sm', onclick: async () => { const p = deferredPrompt; deferredPrompt = null; p.prompt(); await p.userChoice.catch(() => {}); renderView(); } }, '설치') : null);
+}
+
+boot();
