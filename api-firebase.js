@@ -183,6 +183,9 @@ export async function createApi(cfg) {
         ...meta, ...clean(extra), createdAt: F.serverTimestamp(),
       });
     },
+    sendSticker: (me, sticker, label, extra = {}) => F.addDoc(F.collection(db, 'messages'), {
+      uid: me.id, name: me.name, type: 'sticker', sticker, text: `(이모티콘) ${label}`, ...clean(extra), createdAt: F.serverTimestamp(),
+    }),
     sendPoll: (me, poll) => F.addDoc(F.collection(db, 'messages'), {
       uid: me.id, name: me.name, type: 'poll', question: poll.question, options: poll.options, multi: !!poll.multi, votes: {}, createdAt: F.serverTimestamp(),
     }),

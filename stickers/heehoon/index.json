@@ -1,0 +1,61 @@
+{
+ "name": "희훈콘",
+ "items": [
+  {
+   "id": "hi",
+   "label": "Hi~"
+  },
+  {
+   "id": "goodEn",
+   "label": "Good"
+  },
+  {
+   "id": "kkk",
+   "label": "ㅋㅋㅋㅋ"
+  },
+  {
+   "id": "asibi",
+   "label": "아시비"
+  },
+  {
+   "id": "thanks",
+   "label": "고마워"
+  },
+  {
+   "id": "hul",
+   "label": "헐"
+  },
+  {
+   "id": "good",
+   "label": "굿"
+  },
+  {
+   "id": "what",
+   "label": "뭐라고"
+  },
+  {
+   "id": "bday",
+   "label": "생일 축하해"
+  },
+  {
+   "id": "gogo",
+   "label": "ㄱㄱ"
+  },
+  {
+   "id": "sorry",
+   "label": "미안"
+  },
+  {
+   "id": "ok",
+   "label": "오케이"
+  },
+  {
+   "id": "cheers",
+   "label": "건배"
+  },
+  {
+   "id": "miss",
+   "label": "보고싶다"
+  }
+ ]
+}

@@ -542,7 +542,9 @@ function renderChat(m) {
   ]);
   const form = h('form', { class: 'composer', onsubmit: (e) => { e.preventDefault(); if (rec) rec.stop(); send(); } },
     h('button', { type: 'button', class: 'attach', 'aria-label': '더 보내기', onclick: plus }, ic('plus')),
-    ta, mic,
+    ta,
+    h('button', { type: 'button', class: 'attach', 'aria-label': '이모티콘', onmousedown: (e) => e.preventDefault(), onclick: stickerPicker }, ic('smile')),
+    mic,
     h('button', { type: 'submit', class: 'send', 'aria-label': '보내기', onmousedown: (e) => e.preventDefault() }, ic('send')));
   const noticeBar = h('div', { class: 'notice-bar', id: 'noticeBar' });
   m.append(h('div', { class: 'chat' }, noticeBar, list, h('div', { class: 'composer-wrap' }, mentionBox, replyBar, form)));
@@ -559,9 +561,33 @@ async function uploadWithProgress(what, run) {
   } catch (e) { t.remove(); console.error(e); toast(errMsg(e)); }
 }
 
+/* ───────── 이모티콘 (희훈콘) ───────── */
+const STICKER_PACKS = ['heehoon'];
+let stickerData = null;
+async function loadStickers() {
+  if (stickerData) return stickerData;
+  stickerData = await Promise.all(STICKER_PACKS.map(async (p) => ({ pack: p, ...(await (await fetch(`stickers/${p}/index.json`)).json()) })));
+  return stickerData;
+}
+async function stickerPicker() {
+  let packs;
+  try { packs = await loadStickers(); } catch (e) { toast('이모티콘을 불러오지 못했습니다'); return; }
+  const close = () => ov.remove();
+  const ov = h('div', { class: 'overlay bottom', onclick: (e) => { if (e.target === ov) close(); } },
+    h('div', { class: 'sticker-sheet' },
+      ...packs.map((p) => [h('div', { class: 'st-title' }, p.name),
+        h('div', { class: 'st-grid' }, ...p.items.map((it) => h('button', { class: 'st-item', 'aria-label': it.label, onclick: async () => {
+          close();
+          const extra = replyExtra(); setReply(null);
+          try { await api.sendSticker(me, `${p.pack}/${it.id}`, it.label, extra); } catch (e) { toast(errMsg(e)); }
+        } }, h('img', { src: `stickers/${p.pack}/${it.id}.png`, alt: it.label, loading: 'lazy' }))))]).flat(),
+      h('button', { class: 'sheet-btn cancel', onclick: close }, '닫기')));
+  document.body.append(ov);
+}
+
 /* ───────── 답장 · 멘션 ───────── */
 function msgSummary(m) {
-  return ({ image: '사진', images: `사진 ${(m.images || []).length}장`, video: '동영상', file: m.fileName || '파일', voice: '음성 메시지', poll: '투표: ' + (m.question || '') })[m.type] || m.text || '';
+  return ({ sticker: '이모티콘', image: '사진', images: `사진 ${(m.images || []).length}장`, video: '동영상', file: m.fileName || '파일', voice: '음성 메시지', poll: '투표: ' + (m.question || '') })[m.type] || m.text || '';
 }
 function setReply(m) {
   chat.replyTo = m;
@@ -860,11 +886,13 @@ function renderMessages(forceBottom) {
         h('span', { class: 'f-ic' }, ic('folder')), h('span', { class: 'f-txt' }, h('b', {}, msg.fileName || '파일'), h('span', { class: 'sub' }, fmtSize(msg.size))));
     } else if (msg.type === 'poll') {
       bubble = pollBubble(msg);
+    } else if (msg.type === 'sticker') {
+      bubble = h('div', { class: 'bubble sticker' }, h('img', { src: `stickers/${msg.sticker}.png`, alt: msg.text || '이모티콘', onload: () => { if (stick) list.scrollTop = list.scrollHeight; } }));
     } else if (msg.media) bubble = h('div', { class: 'bubble media' }, `[${msg.text}]`);
     else bubble = h('div', { class: 'bubble' + ((msg.mentions || []).includes(me.id) ? ' at-me' : '') }, richText(msg.text || ''));
     if (msg.replyTo) {
       const q = h('div', { class: 'quote', onclick: (e) => { e.stopPropagation(); jumpTo(msg.replyTo.id); } }, h('b', {}, msg.replyTo.name + '에게 답장'), h('span', {}, msg.replyTo.text));
-      if (bubble.classList.contains('bubble') && !/img|imgs|video|poll/.test(bubble.className)) bubble.prepend(q);
+      if (bubble.classList.contains('bubble') && !/img|imgs|video|poll|sticker/.test(bubble.className)) bubble.prepend(q);
       else bubble = h('div', { class: 'stack' }, q, bubble);
     }
     const firstUrl = !msg.media && msg.type === 'text' && !msg.imported ? (msg.text || '').match(URL_RE)?.[0] : null;

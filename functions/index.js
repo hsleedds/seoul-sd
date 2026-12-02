@@ -53,6 +53,8 @@ function bodyFor(data) {
       return '파일을 보냈습니다';
     case 'voice':
       return '음성 메시지를 보냈습니다';
+    case 'sticker':
+      return '이모티콘을 보냈습니다';
     case 'poll':
       return '투표: ' + truncate(data.question, 90);
     default:
