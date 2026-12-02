@@ -146,11 +146,12 @@ export async function createApi(cfg) {
     // 사진 여러 장을 말풍선 하나로 묶어 보냄. 각 사진은 사진첩의 오늘 날짜 폴더에도 들어감
     async sendImages(me, files, extra = {}, onProgress) {
       const imgs = [];
+      let lastErr = null;
       for (const file of files) {
-        try { imgs.push(await storeImage('chat', me.id, file)); } catch (e) { logErr(e); }
+        try { imgs.push(await storeImage('chat', me.id, file)); } catch (e) { logErr(e); lastErr = e; }
         onProgress?.(imgs.length, files.length);
       }
-      if (!imgs.length) throw new Error('사진을 올리지 못했습니다');
+      if (!imgs.length) { const e = new Error(`사진을 올리지 못했습니다 (${lastErr?.code || lastErr?.message || '알 수 없음'})`); throw e; }
       const id = newId();
       const fid = 'd-' + dayKeyOf(Date.now());
       const pick = (g) => ({ url: g.url, thumb: g.thumb, path: g.path, thumbPath: g.thumbPath, w: g.w, h: g.h });
