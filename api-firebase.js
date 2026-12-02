@@ -142,6 +142,45 @@ export async function createApi(cfg) {
       }
       return done;
     },
+    // 카톡 사진을 원래 대화 자리에 넣고, 사진첩 "카톡에서 가져온 사진" 폴더에도 넣음
+    async importKakaoPhotos(me, jobs, onProgress) {
+      const fid = 'kakao-photos';
+      const fref = F.doc(db, 'folders', fid);
+      if (!(await F.getDoc(fref)).exists()) {
+        await F.setDoc(fref, { name: '카톡에서 가져온 사진', uid: me.id, owner: me.name, count: 0, cover: null, createdAt: F.serverTimestamp(), updatedAt: F.serverTimestamp() });
+      }
+      const total = jobs.reduce((n, j) => n + j.files.length, 0);
+      let done = 0, added = 0;
+      for (const j of jobs) {
+        if (j.deletePlaceholder) {
+          try {
+            const s = await F.getDocs(F.query(F.collection(db, 'messages'), F.where('createdAt', '==', F.Timestamp.fromMillis(j.ts))));
+            for (const d of s.docs) { const x = d.data(); if (x.imported && x.media && x.kakaoName === j.kakaoName) await F.deleteDoc(d.ref); }
+          } catch (e) { logErr(e); }
+        }
+        for (let k = 0; k < j.files.length; k++) {
+          const file = j.files[k];
+          const id = 'kp' + file.name.replace(/\.[^.]+$/, '').slice(0, 40);
+          try {
+            if (!(await F.getDoc(F.doc(db, 'messages', id))).exists()) {
+              const img = await storeImage('photos', me.id, file);
+              const ts = F.Timestamp.fromMillis(j.ts + k);
+              await F.setDoc(F.doc(db, 'messages', id), {
+                uid: me.id, fromUid: j.fromUid || null, name: j.displayName, kakaoName: j.kakaoName,
+                type: 'image', url: img.url, thumb: img.thumb, w: img.w, h: img.h, imported: true, createdAt: ts,
+              });
+              await F.setDoc(F.doc(db, 'folders', fid, 'photos', id), {
+                uid: me.id, name: j.displayName, url: img.url, thumb: img.thumb, path: img.path, thumbPath: img.thumbPath, w: img.w, h: img.h, createdAt: ts,
+              });
+              await F.updateDoc(fref, { count: F.increment(1), cover: img.thumb, updatedAt: F.serverTimestamp() });
+              added++;
+            }
+          } catch (e) { logErr(e); }
+          onProgress(++done, total);
+        }
+      }
+      return added;
+    },
     async deleteMessage(m) {
       await F.deleteDoc(F.doc(db, 'messages', m.id));
       await rm(m.path); await rm(m.thumbPath);

@@ -20,6 +20,23 @@ const RE_PC = /^\[(.+?)\] \[(오전|오후) (\d{1,2}):(\d{2})\] (.*)$/;
 
 export const isMediaText = (t) => /^(사진|이모티콘|동영상|음성메시지|사진 \d+장|동영상 \d+개)$/.test(t.trim()) || /^파일: /.test(t.trim());
 
+// "모든 메시지 저장"으로 받은 파일에는 사진 자리에 파일 이름이 적혀 있음 → 사진 목록(files)으로 옮기고
+// 글자는 "텍스트만 저장" 파일과 똑같이 "사진" / "사진 N장"으로 맞춤 (같은 메시지는 같은 ID가 되도록)
+const FILE_RE = /[0-9a-f]{32,}\.(?:jpe?g|png|gif|webp|heic)/gi;
+const UNREAD_RE = /^<(사진|동영상|이모티콘|음성메시지|파일)(?: \d+[장개])? 읽지 않음>$/;
+function normalize(x) {
+  const lines = x.text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const isFile = (l) => new RegExp('^' + FILE_RE.source + '$', 'i').test(l);
+  if (lines.length && lines.every((l) => isFile(l) || UNREAD_RE.test(l))) {
+    const files = lines.filter(isFile);
+    const kinds = lines.map((l) => (isFile(l) ? '사진' : l.match(UNREAD_RE)[1]));
+    if (files.length) x.files = files;
+    const kind = kinds.every((w) => w === kinds[0]) ? kinds[0] : '사진';
+    x.text = lines.length > 1 && kind === '사진' ? `사진 ${lines.length}장` : kind;
+  }
+  return x;
+}
+
 export function parseKakao(raw) {
   const lines = raw.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n');
   const out = [];
@@ -42,7 +59,7 @@ export function parseKakao(raw) {
     if (cur) cur.text += '\n' + line; // 여러 줄 메시지
   }
   push(null);
-  const msgs = out.map((x) => ({ ...x, text: x.text.replace(/\s+$/, '') })).filter((x) => x.text);
+  const msgs = out.map((x) => normalize({ ...x, text: x.text.replace(/\s+$/, '') })).filter((x) => x.text);
   // 같은 분에 보낸 메시지 순서를 지키려고 1초씩 차이를 줌
   let last = 0;
   for (const x of msgs) { if (x.ts <= last) x.ts = last + 1000; last = x.ts; }

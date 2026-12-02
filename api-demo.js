@@ -105,6 +105,22 @@ export async function createApi() {
       messages.push({ id: newId(), uid: me.id, name: me.name, type: 'image', url: URL.createObjectURL(full.blob), thumb: URL.createObjectURL(thumb.blob), createdAt: Date.now() });
       emit();
     },
+    async importKakaoPhotos(me, jobs, onProgress) {
+      let f = folders.find(x => x.id === 'kakao-photos');
+      if (!f) { f = { id: 'kakao-photos', name: '카톡에서 가져온 사진', uid: me.id, owner: me.name, count: 0, cover: null, createdAt: Date.now() }; folders.push(f); photos[f.id] = []; }
+      const total = jobs.reduce((n, j) => n + j.files.length, 0); let done = 0;
+      for (const j of jobs) {
+        if (j.deletePlaceholder) { const i = messages.findIndex(m => m.imported && m.media && m.createdAt === j.ts && m.kakaoName === j.kakaoName); if (i >= 0) messages.splice(i, 1); }
+        for (let k = 0; k < j.files.length; k++) {
+          const { full, thumb } = await prepareImage(j.files[k]);
+          const url = URL.createObjectURL(full.blob), t = URL.createObjectURL(thumb.blob);
+          messages.push({ id: newId(), uid: me.id, fromUid: j.fromUid, name: j.displayName, kakaoName: j.kakaoName, type: 'image', url, thumb: t, w: full.w, h: full.h, imported: true, createdAt: j.ts + k });
+          photos[f.id].push({ id: newId(), uid: me.id, name: j.displayName, url, thumb: t, createdAt: j.ts + k });
+          syncFolder(f); onProgress(++done, total);
+        }
+      }
+      emit(); return done;
+    },
     async deleteMessage(m) { const i = messages.findIndex(x => x.id === m.id); if (i >= 0) messages.splice(i, 1); emit(); },
 
     watchFolders(cb) { return watch(() => cb([...folders].sort((a, b) => b.createdAt - a.createdAt).map(f => ({ ...f })))); },
