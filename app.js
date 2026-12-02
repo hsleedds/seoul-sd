@@ -448,8 +448,8 @@ function renderChat(m) {
     type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: async () => {
       const files = limitFiles([...file.files]); file.value = '';
       if (!files.length) return;
-      toast(files.length > 1 ? `사진 ${files.length}장을 보내는 중…` : '사진을 보내는 중…');
-      for (const f of files) { try { await api.sendImage(me, f); } catch (e) { console.error(e); toast(errMsg(e)); } }
+      toast(files.length > 1 ? `사진 ${files.length}장을 묶어서 보내는 중…` : '사진을 보내는 중…');
+      try { await api.sendImages(me, files); } catch (e) { console.error(e); toast(errMsg(e)); }
     },
   });
   const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 120) + 'px'; };
@@ -517,10 +517,21 @@ function renderMessages(forceBottom) {
       const ratio = msg.w && msg.h ? `aspect-ratio:${msg.w}/${msg.h}` : '';
       bubble = h('button', { class: 'bubble img' },
         h('img', { src: msg.thumb || msg.url, alt: '사진', style: ratio, onload: () => { if (stick) list.scrollTop = list.scrollHeight; } }));
+    } else if (msg.type === 'images') {
+      const imgs = msg.images || [];
+      const n = imgs.length;
+      bubble = h('div', { class: 'bubble imgs n' + Math.min(n, 4) },
+        ...imgs.map((g, i) => h('div', { class: 'gcell', 'data-i': i },
+          h('img', { src: g.thumb || g.url, alt: '사진', loading: 'lazy', onload: () => { if (stick) list.scrollTop = list.scrollHeight; } }))));
     } else if (msg.media) bubble = h('div', { class: 'bubble media' }, `[${msg.text}]`);
     else bubble = h('div', { class: 'bubble' }, msg.text);
     onLongPress(bubble, () => msgActions(msg, mine));
-    onDoubleTap(bubble, () => emojiPicker(msg), msg.type === 'image' ? () => openViewer([{ url: msg.url, name: msg.name, createdAt: msg.createdAt }], 0) : null);
+    onDoubleTap(bubble, () => emojiPicker(msg),
+      msg.type === 'image' ? () => openViewer([{ url: msg.url, name: msg.name, createdAt: msg.createdAt }], 0)
+      : msg.type === 'images' ? (e) => {
+        const cell = e.target.closest('.gcell');
+        openViewer(msg.images.map((g) => ({ url: g.url, name: msg.name, createdAt: msg.createdAt })), cell ? +cell.dataset.i : 0);
+      } : null);
     list.append(h('div', { class: 'row' + (mine ? ' mine' : '') + (cont ? ' cont' : '') },
       !mine ? (cont ? h('div', { class: 'av sp' }) : avatar(memberById(author) || { name: msg.name })) : null,
       h('div', { class: 'col' },
