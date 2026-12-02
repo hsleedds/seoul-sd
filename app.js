@@ -109,11 +109,12 @@ function onLongPress(el, cb) {
 }
 
 /* ───────── 팝업 ───────── */
-function sheet(title, actions) {
+function sheet(title, actions, top) {
   const close = () => ov.remove();
   const ov = h('div', { class: 'overlay bottom', onclick: (e) => { if (e.target === ov) close(); } },
     h('div', { class: 'sheet' },
       title ? h('div', { class: 'sheet-title' }, title) : null,
+      top ? top(close) : null,
       ...actions.filter(Boolean).map((a) => h('button', { class: 'sheet-btn' + (a.danger ? ' danger' : ''), onclick: () => { close(); a.run(); } }, a.label)),
       h('button', { class: 'sheet-btn cancel', onclick: close }, '취소')));
   document.body.append(ov);
@@ -507,17 +508,35 @@ function renderMessages(forceBottom) {
         h('div', { class: 'line' }, bubble, (() => {
           const n = unreadCount(msg, author);
           return n || showTime ? h('div', { class: 'meta' }, n ? h('span', { class: 'unread' }, n) : null, showTime ? h('time', {}, fmtTime(d)) : null) : null;
-        })()))));
+        })()),
+        reactionChips(msg))));
   });
   list.scrollTop = anchor != null ? list.scrollHeight - anchor : stick ? list.scrollHeight : keep;
   markRead();
 }
+const EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+function toggleReaction(msg, emoji) {
+  const cur = (msg.reactions || {})[me.id];
+  api.react(msg.id, me.id, cur === emoji ? null : emoji).catch((e) => toast(errMsg(e)));
+}
+function reactionChips(msg) {
+  const r = msg.reactions || {};
+  const counts = new Map();
+  for (const [uid, e] of Object.entries(r)) if (e) counts.set(e, [...(counts.get(e) || []), uid]);
+  if (!counts.size) return null;
+  return h('div', { class: 'reacts' }, ...[...counts].map(([e, uids]) => h('button', {
+    class: 'react' + (uids.includes(me.id) ? ' on' : ''),
+    title: uids.map((u) => memberById(u)?.name || '').join(', '),
+    onclick: () => toggleReaction(msg, e),
+  }, e, h('span', {}, uids.length))));
+}
 function msgActions(msg, mine) {
+  const mineR = (msg.reactions || {})[me.id];
   sheet(null, [
     msg.type !== 'image' ? { label: '복사', run: () => navigator.clipboard?.writeText(msg.text).then(() => toast('복사했습니다')).catch(() => toast('복사할 수 없습니다')) } : null,
     msg.type === 'image' ? { label: '크게 보기', run: () => openViewer([{ url: msg.url, name: msg.name, createdAt: msg.createdAt }], 0) } : null,
     (mine || me.role === 'admin') ? { label: '삭제', danger: true, run: async () => { if (await ask('메시지를 삭제할까요?', '삭제')) { try { await api.deleteMessage(msg); } catch (e) { toast(errMsg(e)); } } } } : null,
-  ]);
+  ], (close) => h('div', { class: 'emoji-row' }, ...EMOJIS.map((e) => h('button', { class: 'emoji' + (mineR === e ? ' on' : ''), onclick: () => { close(); toggleReaction(msg, e); } }, e))));
 }
 
 /* ───────── 사진첩 ───────── */

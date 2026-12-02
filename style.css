@@ -296,3 +296,13 @@ select.field.sel { width: 52%; flex: none; margin-top: 0; padding: 11px 12px; fo
 /* 사진첩 날짜 묶음 */
 .grid-day { grid-column: 1 / -1; padding: 16px 16px 6px; font-size: 14px; font-weight: 800; color: #4a5361; background: var(--bg); }
 .grid-day:first-child { padding-top: 4px; }
+
+/* 이모지 반응 */
+.emoji-row { display: flex; justify-content: space-around; background: #fff; border-radius: 14px; padding: 8px 6px; }
+.emoji { font-size: 28px; width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; }
+.emoji.on { background: var(--blue-soft); }
+.reacts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.row.mine .reacts { justify-content: flex-end; }
+.react { display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 12px; background: #fff; border: 1px solid #d9e1ec; font-size: 14px; line-height: 1.5; }
+.react span { font-size: 12px; font-weight: 700; color: #4a5361; }
+.react.on { border-color: var(--blue-2); background: var(--blue-soft); }
