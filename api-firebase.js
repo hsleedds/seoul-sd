@@ -22,6 +22,8 @@ export async function createApi(cfg) {
   const auth2 = A.getAuth(app2);
   await A.setPersistence(auth2, A.inMemoryPersistence).catch(() => {});
   const db = F.getFirestore(app);
+  let fnMod = null, fns = null;
+  const clean = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v != null && !(Array.isArray(v) && !v.length)));
   const st = S.getStorage(app);
 
   const email = (phone) => `${phone}@${DOMAIN}`;
@@ -98,7 +100,7 @@ export async function createApi(cfg) {
 
     // ── 회원 ──
     watchMe(uid, cb) {
-      return F.onSnapshot(F.doc(db, 'users', uid), (s) => cb(s.exists() ? mapDoc(s) : null), (e) => { logErr(e); cb(null); });
+      return F.onSnapshot(F.doc(db, 'users', uid), (s) => cb(s.exists() ? mapDoc(s) : null), (e) => { logErr(e); cb({ __error: e.code || e.message || 'unknown' }); });
     },
     watchMembers(cb) { return F.onSnapshot(F.collection(db, 'users'), (s) => cb(s.docs.map(mapDoc)), logErr); },
     // 처음 한 번: 관리자 본인 정보 만들기 (보안 규칙에 등록된 관리자 번호만 가능)
@@ -136,27 +138,89 @@ export async function createApi(cfg) {
       const q = F.query(F.collection(db, 'messages'), F.orderBy('createdAt', 'desc'), F.limit(max));
       return F.onSnapshot(q, (s) => cb(s.docs.map(mapDoc).reverse()), logErr);
     },
-    sendText: (me, text) => F.addDoc(F.collection(db, 'messages'), {
-      uid: me.id, name: me.name, type: 'text', text: text.slice(0, 2000), createdAt: F.serverTimestamp(),
+    // extra: { replyTo: {id,name,text,type}, mentions: [uid] }
+    sendText: (me, text, extra = {}) => F.addDoc(F.collection(db, 'messages'), {
+      uid: me.id, name: me.name, type: 'text', text: text.slice(0, 2000), ...clean(extra), createdAt: F.serverTimestamp(),
     }),
-    async sendImage(me, file) {
-      const img = await storeImage('chat', me.id, file);
+    sendImage(me, file, extra) { return this.sendImages(me, [file], extra); },
+    // 사진 여러 장을 말풍선 하나로 묶어 보냄. 각 사진은 사진첩의 오늘 날짜 폴더에도 들어감
+    async sendImages(me, files, extra = {}, onProgress) {
+      const imgs = [];
+      for (const file of files) {
+        try { imgs.push(await storeImage('chat', me.id, file)); } catch (e) { logErr(e); }
+        onProgress?.(imgs.length, files.length);
+      }
+      if (!imgs.length) throw new Error('사진을 올리지 못했습니다');
       const id = newId();
-      await F.setDoc(F.doc(db, 'messages', id), {
-        uid: me.id, name: me.name, type: 'image', albumFid: 'd-' + dayKeyOf(Date.now()),
-        url: img.url, thumb: img.thumb, path: img.path, thumbPath: img.thumbPath, w: img.w, h: img.h,
-        createdAt: F.serverTimestamp(),
-      });
-      // 사진첩의 오늘 날짜 폴더에도 자동으로 넣음 (파일은 채팅 것을 같이 씀)
+      const fid = 'd-' + dayKeyOf(Date.now());
+      const pick = (g) => ({ url: g.url, thumb: g.thumb, path: g.path, thumbPath: g.thumbPath, w: g.w, h: g.h });
+      const body = imgs.length === 1 ? { type: 'image', ...pick(imgs[0]) } : { type: 'images', images: imgs.map(pick) };
+      await F.setDoc(F.doc(db, 'messages', id), { uid: me.id, name: me.name, albumFid: fid, ...body, ...clean(extra), createdAt: F.serverTimestamp() });
       try {
-        const fid = await ensureDateFolder(me, Date.now());
+        await ensureDateFolder(me, Date.now());
         const fref = F.doc(db, 'folders', fid);
-        await F.setDoc(F.doc(db, 'folders', fid, 'photos', id), {
-          uid: me.id, name: me.name, url: img.url, thumb: img.thumb, w: img.w, h: img.h, fromChat: true, createdAt: F.serverTimestamp(),
-        });
-        await F.updateDoc(fref, { count: F.increment(1), cover: img.thumb, updatedAt: F.serverTimestamp() });
+        for (let i = 0; i < imgs.length; i++) {
+          const g = imgs[i];
+          await F.setDoc(F.doc(db, 'folders', fid, 'photos', imgs.length === 1 ? id : `${id}_${i}`), {
+            uid: me.id, name: me.name, url: g.url, thumb: g.thumb, w: g.w, h: g.h, fromChat: true, createdAt: F.serverTimestamp(),
+          });
+        }
+        await F.updateDoc(fref, { count: F.increment(imgs.length), cover: imgs[imgs.length - 1].thumb, updatedAt: F.serverTimestamp() });
       } catch (e) { logErr(e); }
     },
+    // 동영상·파일·음성: 원본 그대로 올림 (최대 100MB)
+    async sendFile(me, file, kind, extra = {}, meta = {}, onProgress) {
+      const id = newId();
+      const safe = (file.name || 'file').replace(/[^\w.\-가-힣]+/g, '_').slice(-60);
+      const path = `files/${me.id}/${id}-${safe}`;
+      const r = S.ref(st, path);
+      const task = S.uploadBytesResumable(r, file, { contentType: file.type || 'application/octet-stream' });
+      await new Promise((res, rej) => task.on('state_changed', (s) => onProgress?.(s.bytesTransferred, s.totalBytes), rej, res));
+      const url = await S.getDownloadURL(r);
+      await F.setDoc(F.doc(db, 'messages', id), {
+        uid: me.id, name: me.name, type: kind, url, path, fileName: file.name || safe, size: file.size, mime: file.type || '',
+        ...meta, ...clean(extra), createdAt: F.serverTimestamp(),
+      });
+    },
+    sendPoll: (me, poll) => F.addDoc(F.collection(db, 'messages'), {
+      uid: me.id, name: me.name, type: 'poll', question: poll.question, options: poll.options, multi: !!poll.multi, votes: {}, createdAt: F.serverTimestamp(),
+    }),
+    vote: (msgId, uid, picks) => F.updateDoc(F.doc(db, 'messages', msgId), { ['votes.' + uid]: picks && picks.length ? picks : F.deleteField() }),
+    closePoll: (msgId) => F.updateDoc(F.doc(db, 'messages', msgId), { closed: true }),
+    // 공지: meta/notice 문서 하나
+    watchNotice(cb) { return F.onSnapshot(F.doc(db, 'meta', 'notice'), (s) => cb(s.exists() ? mapDoc(s) : null), logErr); },
+    setNotice: (me, msg) => msg
+      ? F.setDoc(F.doc(db, 'meta', 'notice'), { msgId: msg.id, text: (msg.text || msg.question || '').slice(0, 300), author: msg.name, by: me.name, createdAt: F.serverTimestamp() })
+      : F.deleteDoc(F.doc(db, 'meta', 'notice')),
+    // 검색용: 대화 전체 한 번 읽기
+    async allMessages() {
+      const s = await F.getDocs(F.query(F.collection(db, 'messages'), F.orderBy('createdAt', 'asc')));
+      return s.docs.map(mapDoc);
+    },
+    // 링크 미리보기 (서버 기능 linkPreview). 서버가 아직 없으면 null
+    async linkPreview(url) {
+      try {
+        if (!fnMod) {
+          fnMod = await import(B + 'firebase-functions.js');
+          fns = fnMod.getFunctions(app, 'asia-northeast3');
+        }
+        const r = await fnMod.httpsCallable(fns, 'linkPreview', { timeout: 10000 })({ url });
+        return r.data || null;
+      } catch (e) { return null; }
+    },
+    // 푸시 알림 켜기: 이 기기의 알림 토큰을 내 정보에 저장
+    async enablePush(me, vapidKey) {
+      const M = await import(B + 'firebase-messaging.js');
+      if (!(await M.isSupported())) { const e = new Error('unsupported'); e.code = 'push/unsupported'; throw e; }
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') { const e = new Error('denied'); e.code = 'push/denied'; throw e; }
+      const reg = await navigator.serviceWorker.ready;
+      const token = await M.getToken(M.getMessaging(app), { vapidKey, serviceWorkerRegistration: reg });
+      await F.updateDoc(F.doc(db, 'users', me.id), { fcmTokens: F.arrayUnion(token), muted: false });
+      M.onMessage(M.getMessaging(app), () => {}); // 앱을 보고 있을 때는 알림창을 띄우지 않음
+      return token;
+    },
+    setMuted: (me, muted) => F.updateDoc(F.doc(db, 'users', me.id), { muted }),
     // 카카오톡에서 가져온 대화: 관리자 이름으로 저장하고 원래 보낸 사람은 fromUid/name에 기록
     async importMessages(me, items, onProgress) {
       if (!items.length) return 0;
@@ -223,16 +287,20 @@ export async function createApi(cfg) {
     react: (msgId, uid, emoji) => F.updateDoc(F.doc(db, 'messages', msgId), { ['reactions.' + uid]: emoji || F.deleteField() }),
     async deleteMessage(m) {
       await F.deleteDoc(F.doc(db, 'messages', m.id));
-      if (m.type === 'image') {
-        try {
-          const afid = m.albumFid || CHAT_FOLDER;
-          const pref = F.doc(db, 'folders', afid, 'photos', m.id);
-          if ((await F.getDoc(pref)).exists()) {
-            await F.deleteDoc(pref);
-            await F.updateDoc(F.doc(db, 'folders', afid), { count: F.increment(-1), updatedAt: F.serverTimestamp() });
-          }
-        } catch (e) { logErr(e); }
+      if (m.type === 'image' || m.type === 'images') {
+        const ids = m.type === 'images' ? m.images.map((_, i) => `${m.id}_${i}`) : [m.id];
+        const afid = m.albumFid || CHAT_FOLDER;
+        for (const pid of ids) {
+          try {
+            const pref = F.doc(db, 'folders', afid, 'photos', pid);
+            if ((await F.getDoc(pref)).exists()) {
+              await F.deleteDoc(pref);
+              await F.updateDoc(F.doc(db, 'folders', afid), { count: F.increment(-1), updatedAt: F.serverTimestamp() });
+            }
+          } catch (e) { logErr(e); }
+        }
       }
+      for (const g of m.images || []) { await rm(g.path); await rm(g.thumbPath); }
       await rm(m.path); await rm(m.thumbPath);
     },
 

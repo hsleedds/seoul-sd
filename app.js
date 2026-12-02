@@ -268,6 +268,13 @@ async function boot() {
 }
 
 function route() {
+  if (me && me.__error) {
+    stopData();
+    const code = me.__error; me = null;
+    renderMessage('서버에 연결할 수 없습니다', `잠시 후 다시 시도해 주세요. 계속되면 관리자에게 이 문구를 알려 주세요: ${code}`,
+      h('button', { class: 'btn-auth', onclick: () => location.reload() }, '다시 시도'), logoutBtn());
+    return;
+  }
   if (!me) { stopData(); renderSetup(); return; }
   if (me.status !== 'approved') { stopData(); renderMessage('입장할 수 없습니다', '모임 멤버로 등록되어 있지 않습니다. 관리자에게 문의해 주세요.', logoutBtn()); return; }
   if (me.mustChangePw) { stopData(); renderFirstPw(); return; }
