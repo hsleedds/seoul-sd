@@ -18,7 +18,7 @@ const subs = { me: null, messages: null, members: null, folders: null, photos: n
 const chat = { replyTo: null, notice: null, previews: new Map(), searchCache: null };
 let authUser = null;
 const DEFAULT_PW = '000000';
-const MAX_PHOTOS = 20; // 한 번에 올릴 수 있는 사진 수
+const MAX_PHOTOS = 40; // 한 번에 올릴 수 있는 사진 수
 function limitFiles(files) {
   if (files.length <= MAX_PHOTOS) return files;
   ask(`한 번에 ${MAX_PHOTOS}장까지 올릴 수 있습니다.\n고르신 ${files.length}장 중 앞의 ${MAX_PHOTOS}장만 올립니다. 나머지는 한 번 더 올려 주세요.`);
