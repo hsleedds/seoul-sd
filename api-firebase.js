@@ -331,6 +331,20 @@ export async function createApi(cfg) {
       await F.deleteDoc(F.doc(db, 'ledger', e.id));
       if (e.receipt) { await rm(e.receipt.path); await rm(e.receipt.thumbPath); }
     },
+    // 한 번만 올라가는 자동 메시지 (예: 생일 축하). 같은 id가 있으면 건너뜀
+    async postSystemOnce(me, id, data) {
+      const ref = F.doc(db, 'messages', id);
+      if ((await F.getDoc(ref)).exists()) return false;
+      await F.setDoc(ref, { uid: me.id, name: 'SD', type: 'system', ...data, createdAt: F.serverTimestamp() });
+      return true;
+    },
+    async messagesBetween(a, b, max = 30) {
+      const q = F.query(F.collection(db, 'messages'), F.where('createdAt', '>=', F.Timestamp.fromMillis(a)), F.where('createdAt', '<', F.Timestamp.fromMillis(b)), F.orderBy('createdAt'), F.limit(max));
+      return (await F.getDocs(q)).docs.map(mapDoc);
+    },
+    async getPhotos(fid) {
+      return (await F.getDocs(F.query(F.collection(db, 'folders', fid, 'photos'), F.orderBy('createdAt')))).docs.map(mapDoc);
+    },
     watchEvents(cb) {
       const q = F.query(F.collection(db, 'events'), F.orderBy('date'));
       return F.onSnapshot(q, (s) => cb(s.docs.map(mapDoc)), logErr);
