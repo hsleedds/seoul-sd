@@ -460,9 +460,26 @@ function renderChat(m) {
   };
   ta.addEventListener('input', grow);
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !isTouch()) { e.preventDefault(); send(); } });
-  const form = h('form', { class: 'composer', onsubmit: (e) => { e.preventDefault(); send(); } },
+  // 말로 입력: 폰 브라우저의 음성 인식으로 말한 내용을 입력칸에 글자로 채움 (보내기는 직접 누름)
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null;
+  const mic = SR ? h('button', { type: 'button', class: 'attach mic', 'aria-label': '말로 입력', onmousedown: (e) => e.preventDefault(), onclick: () => {
+    if (rec) { rec.stop(); return; }
+    rec = new SR();
+    rec.lang = 'ko-KR'; rec.interimResults = true; rec.continuous = !isIOS();
+    const base = ta.value ? ta.value.replace(/\s*$/, ' ') : '';
+    rec.onresult = (e) => {
+      let t = '';
+      for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
+      ta.value = base + t; grow();
+    };
+    rec.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('마이크 사용을 허용해 주세요'); else if (e.error !== 'no-speech' && e.error !== 'aborted') toast('음성 인식 오류: ' + e.error); };
+    rec.onend = () => { rec = null; mic.classList.remove('on'); };
+    try { rec.start(); mic.classList.add('on'); toast('말씀하세요… 다시 누르면 멈춥니다'); } catch (e) { rec = null; toast('음성 인식을 시작할 수 없습니다'); }
+  } }, ic('micIc')) : null;
+  const form = h('form', { class: 'composer', onsubmit: (e) => { e.preventDefault(); if (rec) rec.stop(); send(); } },
     h('button', { type: 'button', class: 'attach', 'aria-label': '사진 보내기', onclick: () => file.click() }, ic('image')),
-    file, ta,
+    file, ta, mic,
     h('button', { type: 'submit', class: 'send', 'aria-label': '보내기', onmousedown: (e) => e.preventDefault() }, ic('send')));
   m.append(h('div', { class: 'chat' }, list, form));
   renderMessages(true);
