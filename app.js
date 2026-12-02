@@ -1,4 +1,4 @@
-import { GROUP_NAME, firebaseConfig } from './firebase-config.js';
+import { GROUP_NAME, firebaseConfig, VAPID_KEY } from './firebase-config.js';
 import { ICON } from './icons.js';
 import { parseKakao } from './kakao.js';
 import { readZip, isZip } from './unzip.js';
@@ -14,7 +14,8 @@ let deferredPrompt = null;
 const _t = new Date();
 const state = { view: 'chat', messages: [], members: [], folders: [], openFolder: null, photos: [], events: [],
   cal: { y: _t.getFullYear(), m: _t.getMonth(), sel: null }, msgLimit: 300 };
-const subs = { me: null, messages: null, members: null, folders: null, photos: null, events: null };
+const subs = { me: null, messages: null, members: null, folders: null, photos: null, events: null, notice: null };
+const chat = { replyTo: null, notice: null, previews: new Map(), searchCache: null };
 let authUser = null;
 const DEFAULT_PW = '000000';
 const MAX_PHOTOS = 20; // 한 번에 올릴 수 있는 사진 수
@@ -70,6 +71,7 @@ function avatar(u, size = '') {
   return h('div', { class: 'av ' + size, style: `background:${PALETTE[x % PALETTE.length]}` }, name.slice(-2));
 }
 const memberById = (id) => state.members.find((u) => u.id === id);
+function fmtSize(n) { if (!n) return ''; if (n < 1024 * 1024) return Math.max(1, Math.round(n / 1024)) + 'KB'; return (n / 1024 / 1024).toFixed(1) + 'MB'; }
 // 카톡에서 가져온 메시지는 원래 보낸 사람(fromUid)을 작성자로 봄
 const authorOf = (m) => (m.imported ? (m.fromUid || 'kakao:' + (m.kakaoName || m.name)) : m.uid);
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -283,7 +285,7 @@ function route() {
 }
 function subscribeMessages() {
   unsub('messages');
-  subs.messages = api.watchMessages((list) => { state.messages = list; if (shell && state.view === 'chat') renderMessages(); updateBadges(); }, state.msgLimit);
+  subs.messages = api.watchMessages((list) => { state.messages = list; chat.searchCache = null; if (shell && state.view === 'chat') renderMessages(); updateBadges(); }, state.msgLimit);
 }
 function loadOlder() {
   const list = document.getElementById('msgs');
@@ -291,7 +293,7 @@ function loadOlder() {
   state.msgLimit += 300;
   subscribeMessages();
 }
-function stopData() { shell = null; ['messages', 'members', 'folders', 'photos', 'events'].forEach(unsub); }
+function stopData() { shell = null; ['messages', 'members', 'folders', 'photos', 'events', 'notice'].forEach(unsub); }
 function startData() {
   subscribeMessages();
   subs.members = api.watchMembers((list) => {
@@ -300,6 +302,7 @@ function startData() {
     if (state.view === 'members' || state.view === 'calendar') renderView();
     else if (state.view === 'chat') renderMessages();
   });
+  subs.notice = api.watchNotice((n) => { chat.notice = n; renderNotice(); });
   subs.events = api.watchEvents((list) => { state.events = list; if (shell && state.view === 'calendar') renderView(); });
   subs.folders = api.watchFolders((list) => {
     state.folders = list;
@@ -398,7 +401,8 @@ function renderShell() {
   app.innerHTML = '';
   const header = h('header', { class: 'top' },
     h('div', { class: 'brand' }, h('img', { class: 'mono', src: 'icons/logo-256.png', alt: '' }), h('div', { class: 'brand-name' }, GROUP_NAME)),
-    DEMO ? h('span', { class: 'demo-chip' }, '미리보기') : null);
+    h('div', { class: 'top-act' }, DEMO ? h('span', { class: 'demo-chip' }, '미리보기') : null,
+      h('button', { class: 'icon-btn light', 'aria-label': '대화 검색', onclick: openSearch }, ic('search'))));
   const main = h('main', { id: 'view' });
   const nav = h('nav', { class: 'tabs' }, ...TABS.map(([k, label, icon]) =>
     h('button', { class: 'tab', 'data-k': k, onclick: () => setView(k) }, h('span', { class: 'tab-ic' }, ic(icon), h('span', { class: 'badge', 'data-badge': k })), h('span', { class: 'tab-label' }, label))));
@@ -443,22 +447,35 @@ function updateBadges() {
 /* ───────── 채팅 ───────── */
 function renderChat(m) {
   const list = h('div', { class: 'msgs', id: 'msgs' });
-  const ta = h('textarea', { rows: 1, placeholder: '메시지 입력', enterkeyhint: 'send', maxlength: 2000 });
-  const file = h('input', {
-    type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: async () => {
-      const files = limitFiles([...file.files]); file.value = '';
-      if (!files.length) return;
-      toast(files.length > 1 ? `사진 ${files.length}장을 묶어서 보내는 중…` : '사진을 보내는 중…');
-      try { await api.sendImages(me, files); } catch (e) { console.error(e); toast(errMsg(e)); }
-    },
-  });
+  const ta = h('textarea', { rows: 1, placeholder: '메시지 입력', enterkeyhint: 'send', maxlength: 2000, id: 'chatInput' });
+  const pick = (accept, multiple, cb) => pickFile(accept, cb, multiple);
   const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 120) + 'px'; };
+  const replyBar = h('div', { class: 'reply-bar', id: 'replyBar' });
+  const mentionBox = h('div', { class: 'mention-box' });
   const send = async () => {
     const t = ta.value.trim(); if (!t) return;
-    ta.value = ''; grow(); ta.focus();
-    try { await api.sendText(me, t); } catch (e) { toast(errMsg(e)); ta.value = t; grow(); }
+    const extra = { ...replyExtra(), mentions: findMentions(t) };
+    ta.value = ''; grow(); ta.focus(); setReply(null); mentionBox.innerHTML = '';
+    try { await api.sendText(me, t, extra); } catch (e) { toast(errMsg(e)); ta.value = t; grow(); }
   };
-  ta.addEventListener('input', grow);
+  // @멘션: @를 치면 멤버 목록이 뜨고 누르면 이름이 들어감
+  const updateMention = () => {
+    const before = ta.value.slice(0, ta.selectionStart);
+    const mm = before.match(/@([^\s@]*)$/);
+    mentionBox.innerHTML = '';
+    if (!mm) return;
+    const q = mm[1];
+    const cand = state.members.filter((u) => u.status === 'approved' && u.id !== me.id && u.name.includes(q));
+    for (const u of cand.slice(0, 6)) {
+      mentionBox.append(h('button', { type: 'button', class: 'mention-item', onmousedown: (e) => e.preventDefault(), onclick: () => {
+        const pos = ta.selectionStart;
+        const head = ta.value.slice(0, pos).replace(/@([^\s@]*)$/, '@' + u.name + ' ');
+        ta.value = head + ta.value.slice(pos); ta.setSelectionRange(head.length, head.length);
+        mentionBox.innerHTML = ''; ta.focus(); grow();
+      } }, avatar(u, 'sm'), u.name));
+    }
+  };
+  ta.addEventListener('input', () => { grow(); updateMention(); });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !isTouch()) { e.preventDefault(); send(); } });
   // 말로 입력: 폰 브라우저의 음성 인식으로 말한 내용을 입력칸에 글자로 채움 (보내기는 직접 누름)
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -477,13 +494,280 @@ function renderChat(m) {
     rec.onend = () => { rec = null; mic.classList.remove('on'); };
     try { rec.start(); mic.classList.add('on'); toast('말씀하세요… 다시 누르면 멈춥니다'); } catch (e) { rec = null; toast('음성 인식을 시작할 수 없습니다'); }
   } }, ic('micIc')) : null;
+  const sendPhotos = async (picked) => {
+    const files = limitFiles(picked);
+    if (!files.length) return;
+    const extra = replyExtra(); setReply(null);
+    toast(files.length > 1 ? `사진 ${files.length}장을 묶어서 보내는 중…` : '사진을 보내는 중…');
+    try { await api.sendImages(me, files, extra); } catch (e) { console.error(e); toast(errMsg(e)); }
+  };
+  const sendAny = (kind) => async (f) => {
+    if (f.size > 100 * 1024 * 1024) { ask('100MB보다 큰 파일은 보낼 수 없습니다.'); return; }
+    const extra = replyExtra(); setReply(null);
+    await uploadWithProgress(kind === 'video' ? '동영상' : '파일', (onP) => api.sendFile(me, f, kind, extra, {}, onP));
+  };
+  const plus = () => sheet(null, [
+    { label: '사진', run: () => pick('image/*', true, sendPhotos) },
+    { label: '동영상', run: () => pick('video/*', false, sendAny('video')) },
+    { label: '파일', run: () => pick('', false, sendAny('file')) },
+    { label: '음성 메시지', run: () => voiceRecorder() },
+    { label: '투표 만들기', run: () => pollDialog() },
+  ]);
   const form = h('form', { class: 'composer', onsubmit: (e) => { e.preventDefault(); if (rec) rec.stop(); send(); } },
-    h('button', { type: 'button', class: 'attach', 'aria-label': '사진 보내기', onclick: () => file.click() }, ic('image')),
-    file, ta, mic,
+    h('button', { type: 'button', class: 'attach', 'aria-label': '더 보내기', onclick: plus }, ic('plus')),
+    ta, mic,
     h('button', { type: 'submit', class: 'send', 'aria-label': '보내기', onmousedown: (e) => e.preventDefault() }, ic('send')));
-  m.append(h('div', { class: 'chat' }, list, form));
+  const noticeBar = h('div', { class: 'notice-bar', id: 'noticeBar' });
+  m.append(h('div', { class: 'chat' }, noticeBar, list, h('div', { class: 'composer-wrap' }, mentionBox, replyBar, form)));
+  renderNotice();
+  setReply(chat.replyTo);
   renderMessages(true);
 }
+async function uploadWithProgress(what, run) {
+  const t = h('div', { class: 'toast' }, `${what} 올리는 중… 0%`);
+  document.querySelector('.toast')?.remove(); document.body.append(t);
+  try {
+    await run((done, total) => { t.textContent = `${what} 올리는 중… ${total ? Math.round(done / total * 100) : 0}%`; });
+    t.remove(); toast(`${what}을(를) 보냈습니다`);
+  } catch (e) { t.remove(); console.error(e); toast(errMsg(e)); }
+}
+
+/* ───────── 답장 · 멘션 ───────── */
+function msgSummary(m) {
+  return ({ image: '사진', images: `사진 ${(m.images || []).length}장`, video: '동영상', file: m.fileName || '파일', voice: '음성 메시지', poll: '투표: ' + (m.question || '') })[m.type] || m.text || '';
+}
+function setReply(m) {
+  chat.replyTo = m;
+  const bar = document.getElementById('replyBar');
+  if (!bar) return;
+  bar.innerHTML = '';
+  if (!m) { bar.classList.remove('on'); return; }
+  bar.classList.add('on');
+  bar.append(h('div', { class: 'rb-text' }, h('b', {}, `${memberById(authorOf(m))?.name || m.name}에게 답장`), h('span', {}, msgSummary(m).slice(0, 80))),
+    h('button', { type: 'button', class: 'icon-btn', 'aria-label': '답장 취소', onclick: () => setReply(null) }, ic('close')));
+  document.getElementById('chatInput')?.focus();
+}
+function replyExtra() {
+  const m = chat.replyTo;
+  return m ? { replyTo: { id: m.id, name: memberById(authorOf(m))?.name || m.name, text: msgSummary(m).slice(0, 120) } } : {};
+}
+function findMentions(t) {
+  return state.members.filter((u) => u.status === 'approved' && t.includes('@' + u.name)).map((u) => u.id);
+}
+// 글자 속 링크와 @멘션을 눌러지게/굵게 표시
+const URL_RE = /https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g;
+function richText(text) {
+  const frag = document.createDocumentFragment();
+  const names = state.members.filter((u) => u.status === 'approved').map((u) => '@' + u.name).sort((a, b) => b.length - a.length);
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp([URL_RE.source, ...names.map(esc)].join('|'), 'g');
+  let last = 0, mm;
+  while ((mm = re.exec(text))) {
+    if (mm.index > last) frag.append(text.slice(last, mm.index));
+    const tok = mm[0];
+    if (tok.startsWith('@')) frag.append(h('b', { class: 'mention' + (tok === '@' + me.name ? ' me' : '') }, tok));
+    else frag.append(h('a', { href: tok, target: '_blank', rel: 'noopener', class: 'link', onclick: (e) => e.stopPropagation() }, tok));
+    last = mm.index + tok.length;
+  }
+  if (last < text.length) frag.append(text.slice(last));
+  return frag;
+}
+function linkCard(url) {
+  const box = h('a', { class: 'link-card', href: url, target: '_blank', rel: 'noopener' });
+  const fill = (p) => {
+    box.innerHTML = '';
+    if (!p || !(p.title || p.image)) { box.remove(); return; }
+    if (p.image) box.append(h('img', { src: p.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onerror: (e) => e.target.remove() }));
+    box.append(h('div', { class: 'lc-body' }, h('div', { class: 'lc-title' }, p.title || url), p.description ? h('div', { class: 'lc-desc' }, p.description) : null, h('div', { class: 'lc-site' }, p.siteName || new URL(url).hostname)));
+  };
+  const c = chat.previews.get(url);
+  if (c && c.then) c.then(fill); else if (c !== undefined) fill(c);
+  else { const pr = api.linkPreview(url); chat.previews.set(url, pr); pr.then((p) => { chat.previews.set(url, p); fill(p); }); }
+  return box;
+}
+
+/* ───────── 공지 ───────── */
+function renderNotice() {
+  const bar = document.getElementById('noticeBar');
+  if (!bar) return;
+  const n = chat.notice;
+  bar.innerHTML = '';
+  bar.classList.toggle('on', !!n);
+  if (!n) return;
+  bar.append(h('button', { class: 'nb-main', onclick: () => jumpTo(n.msgId) }, h('span', { class: 'nb-tag' }, '공지'), h('span', { class: 'nb-text' }, n.text)),
+    h('button', { class: 'icon-btn', 'aria-label': '공지 내리기', onclick: async () => { if (await ask('공지를 내릴까요?', '내리기')) api.setNotice(me, null).catch((e) => toast(errMsg(e))); } }, ic('close')));
+}
+
+/* ───────── 투표 ───────── */
+function pollDialog() {
+  const q = h('input', { class: 'field light', placeholder: '예: 12월 모임 날짜', maxlength: 80 });
+  const opts = h('div', { class: 'poll-opts' });
+  const addOpt = (v = '') => { if (opts.children.length >= 8) return; opts.append(h('input', { class: 'field light', placeholder: `항목 ${opts.children.length + 1}`, maxlength: 40, value: v })); };
+  addOpt(); addOpt();
+  const multi = h('input', { type: 'checkbox' });
+  const err = h('div', { class: 'err dark' });
+  const close = () => ov.remove();
+  const ov = h('div', { class: 'overlay' }, h('form', { class: 'dialog', novalidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    const question = q.value.trim();
+    const options = [...opts.children].map((i) => i.value.trim()).filter(Boolean);
+    if (!question) { err.textContent = '질문을 입력해 주세요'; return; }
+    if (options.length < 2) { err.textContent = '항목을 2개 이상 넣어 주세요'; return; }
+    close();
+    try { await api.sendPoll(me, { question, options, multi: multi.checked }); } catch (ex) { toast(errMsg(ex)); }
+  } },
+  h('h3', {}, '투표 만들기'),
+  h('label', { class: 'dl' }, '질문'), q,
+  h('label', { class: 'dl' }, '항목'), opts,
+  h('button', { type: 'button', class: 'btn-ghost add-opt', onclick: () => addOpt() }, '+ 항목 추가'),
+  h('label', { class: 'chk' }, multi, ' 여러 개 고를 수 있게'),
+  err,
+  h('div', { class: 'dlg-act' }, h('button', { type: 'button', class: 'btn-ghost', onclick: close }, '취소'), h('button', { type: 'submit', class: 'btn-sm' }, '올리기'))));
+  document.body.append(ov);
+  setTimeout(() => q.focus(), 60);
+}
+function pollBubble(msg) {
+  const votes = msg.votes || {};
+  const mine = votes[me.id] || [];
+  const counts = msg.options.map((_, i) => Object.values(votes).filter((v) => v.includes(i)).length);
+  const voters = Object.keys(votes).length;
+  const max = Math.max(1, ...counts);
+  const vote = (i) => {
+    if (msg.closed) return;
+    let next = msg.multi ? (mine.includes(i) ? mine.filter((x) => x !== i) : [...mine, i]) : (mine.includes(i) ? [] : [i]);
+    api.vote(msg.id, me.id, next).catch((e) => toast(errMsg(e)));
+  };
+  return h('div', { class: 'bubble poll' },
+    h('div', { class: 'poll-q' }, h('span', { class: 'poll-tag' }, msg.closed ? '투표 마감' : '투표'), msg.question),
+    h('div', { class: 'poll-sub' }, `${msg.multi ? '복수 선택 · ' : ''}${voters}명 참여`),
+    ...msg.options.map((o, i) => h('button', { class: 'poll-opt' + (mine.includes(i) ? ' on' : ''), disabled: !!msg.closed, onclick: (e) => { e.stopPropagation(); vote(i); } },
+      h('span', { class: 'po-bar', style: `width:${counts[i] / max * 100}%` }), h('span', { class: 'po-label' }, (mine.includes(i) ? '✓ ' : '') + o), h('span', { class: 'po-n' }, counts[i]))),
+    h('button', { class: 'poll-who', onclick: (e) => { e.stopPropagation(); pollVoters(msg); } }, '누가 골랐는지 보기'));
+}
+function pollVoters(msg) {
+  const votes = msg.votes || {};
+  sheet(msg.question, msg.options.map((o, i) => ({ label: `${o} — ${Object.entries(votes).filter(([, v]) => v.includes(i)).map(([u]) => memberById(u)?.name || '?').join(', ') || '없음'}`, run: () => {} })));
+}
+
+/* ───────── 음성 메시지 ───────── */
+function voiceRecorder() {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') { ask('이 브라우저에서는 녹음을 할 수 없습니다.'); return; }
+  let mr = null, chunks = [], stream = null, t0 = 0, timer = null, blob = null;
+  const time = h('div', { class: 'vr-time' }, '0:00');
+  const btn = h('button', { type: 'button', class: 'vr-btn' }, ic('micIc'));
+  const sendBtn = h('button', { type: 'button', class: 'btn-sm', disabled: true }, '보내기');
+  const hint = h('div', { class: 'sub' }, '버튼을 누르면 녹음이 시작됩니다');
+  const stopAll = () => { clearInterval(timer); stream?.getTracks().forEach((t) => t.stop()); };
+  const close = () => { try { mr?.state === 'recording' && mr.stop(); } catch (e) { /* 무시 */ } stopAll(); ov.remove(); };
+  btn.onclick = async () => {
+    if (mr && mr.state === 'recording') { mr.stop(); return; }
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { toast('마이크 사용을 허용해 주세요'); return; }
+    const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported?.(t)) || '';
+    mr = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    chunks = []; blob = null; sendBtn.disabled = true;
+    mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    mr.onstop = () => { stopAll(); btn.classList.remove('on'); blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' }); sendBtn.disabled = false; hint.textContent = '다시 누르면 새로 녹음합니다'; };
+    mr.start(); t0 = Date.now(); btn.classList.add('on'); hint.textContent = '다시 누르면 멈춥니다';
+    timer = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); time.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; if (s >= 300) mr.stop(); }, 250);
+  };
+  sendBtn.onclick = async () => {
+    if (!blob) return;
+    const ext = /mp4/.test(blob.type) ? 'm4a' : 'webm';
+    const dur = Math.round((Date.now() - t0) / 1000);
+    const file = new File([blob], `voice.${ext}`, { type: blob.type });
+    const extra = replyExtra(); setReply(null);
+    close();
+    await uploadWithProgress('음성 메시지', (onP) => api.sendFile(me, file, 'voice', extra, { duration: dur }, onP));
+  };
+  const ov = h('div', { class: 'overlay' }, h('div', { class: 'dialog vr' }, h('h3', {}, '음성 메시지'), time, btn, hint,
+    h('div', { class: 'dlg-act' }, h('button', { type: 'button', class: 'btn-ghost', onclick: close }, '취소'), sendBtn)));
+  document.body.append(ov);
+}
+
+/* ───────── 대화 검색 ───────── */
+async function openSearch() {
+  const input = h('input', { class: 'field light', type: 'search', placeholder: '대화 검색', enterkeyhint: 'search' });
+  const out = h('div', { class: 'search-out' }, h('div', { class: 'sub' }, '두 글자 이상 입력하세요'));
+  const close = () => ov.remove();
+  const ov = h('div', { class: 'search-ov' }, h('div', { class: 'search-top' }, h('button', { class: 'icon-btn', 'aria-label': '닫기', onclick: close }, ic('back')), input), out);
+  document.body.append(ov);
+  setTimeout(() => input.focus(), 60);
+  if (!chat.searchCache) {
+    out.innerHTML = ''; out.append(h('div', { class: 'sub' }, '대화를 불러오는 중…'));
+    try { chat.searchCache = await api.allMessages(); } catch (e) { out.innerHTML = ''; out.append(h('div', { class: 'sub' }, errMsg(e))); return; }
+    out.innerHTML = ''; out.append(h('div', { class: 'sub' }, `대화 ${chat.searchCache.length.toLocaleString()}개에서 찾습니다`));
+  }
+  let tm = null;
+  input.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(run, 200); });
+  function run() {
+    const q = input.value.trim();
+    out.innerHTML = '';
+    if (q.length < 2) { out.append(h('div', { class: 'sub' }, '두 글자 이상 입력하세요')); return; }
+    const all = chat.searchCache;
+    const hits = all.filter((m) => (m.text || m.question || m.fileName || '').includes(q)).reverse();
+    out.append(h('div', { class: 'sub' }, `${hits.length.toLocaleString()}개 찾음`));
+    for (const m of hits.slice(0, 200)) {
+      const text = m.text || m.question || m.fileName || '';
+      const i = text.indexOf(q);
+      const snip = (i > 30 ? '…' : '') + text.slice(Math.max(0, i - 30), i + q.length + 60);
+      const p = snip.split(q);
+      out.append(h('button', { class: 'search-hit', onclick: () => { close(); jumpTo(m.id, all.length - all.indexOf(m) + 30); } },
+        h('div', { class: 'sh-top' }, h('b', {}, memberById(authorOf(m))?.name || m.name), h('span', { class: 'sub' }, fmtDate(m.createdAt) + ' ' + fmtTime(new Date(m.createdAt)))),
+        h('div', { class: 'sh-text' }, ...p.flatMap((x, k) => (k ? [h('mark', {}, q), x] : [x])))));
+    }
+  }
+}
+// 특정 메시지로 이동 (필요하면 이전 대화를 더 불러옴)
+function jumpTo(id, need) {
+  if (state.view !== 'chat') setView('chat');
+  const go = () => {
+    const el = document.querySelector(`[data-mid="${CSS.escape(id)}"]`);
+    if (!el) return false;
+    el.scrollIntoView({ block: 'center' });
+    el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1600);
+    return true;
+  };
+  if (go()) return;
+  if (need && need > state.msgLimit) { state.msgLimit = Math.ceil(need / 300) * 300; subscribeMessages(); }
+  let tries = 0;
+  const iv = setInterval(() => { if (go() || ++tries > 20) clearInterval(iv); }, 300);
+}
+
+/* ───────── 프로필 ───────── */
+function openProfile(u) {
+  if (!u) return;
+  const close = () => ov.remove();
+  const big = u.photo ? h('img', { class: 'pf-big', src: u.photo, alt: '', onclick: () => openViewer([{ url: u.photo, name: u.name }], 0) }) : avatar(u, 'xl');
+  const ov = h('div', { class: 'overlay', onclick: (e) => { if (e.target === ov) close(); } }, h('div', { class: 'dialog profile' },
+    h('button', { class: 'icon-btn pf-close', 'aria-label': '닫기', onclick: close }, ic('close')),
+    big, h('div', { class: 'pf-name' }, u.name),
+    h('div', { class: 'pf-bio' }, u.bio || (u.id === me.id ? '상태메시지를 적어 보세요' : '')),
+    h('div', { class: 'sub' }, [fmtPhone(u.phone), fmtBirth(u.birth)].filter(Boolean).join(' · ')),
+    h('div', { class: 'dlg-act center' },
+      u.id === me.id ? h('button', { class: 'btn-sm', onclick: () => { close(); editBio(); } }, '상태메시지 바꾸기')
+        : h('a', { class: 'btn-sm', href: 'tel:' + u.phone }, ic('phone'), '전화'))));
+  document.body.append(ov);
+}
+async function editBio() {
+  const v = await dialog('상태메시지', [{ value: me.bio || '', placeholder: '예: 이번 주는 학회 중', max: 60 }], '저장');
+  if (v) api.updateMember(me.id, { bio: v[0] }).catch((e) => toast(errMsg(e)));
+}
+
+/* ───────── 알림 ───────── */
+async function togglePush() {
+  const on = (me.fcmTokens || []).length && !me.muted;
+  if (on) { await api.setMuted(me, true).catch((e) => toast(errMsg(e))); toast('알림을 껐습니다'); return; }
+  if (me.fcmTokens?.length && me.muted) { await api.setMuted(me, false).catch((e) => toast(errMsg(e))); toast('알림을 켰습니다'); return; }
+  if (!VAPID_KEY) { ask('알림 기능은 관리자가 서버 설정을 마친 뒤에 켤 수 있습니다.'); return; }
+  if (isIOS() && !isStandalone()) { ask('아이폰은 먼저 Safari 공유 버튼 → "홈 화면에 추가"로 앱을 설치하고, 홈 화면의 SD 아이콘으로 열어서 알림을 켜 주세요.'); return; }
+  try { await api.enablePush(me, VAPID_KEY); toast('이 기기에서 새 메시지 알림을 받습니다'); }
+  catch (e) {
+    console.error(e);
+    const c = e.code || '';
+    ask(c === 'push/denied' ? '알림이 차단되어 있습니다. 브라우저 설정에서 이 사이트의 알림을 허용해 주세요.' : c === 'push/unsupported' ? '이 브라우저는 알림을 지원하지 않습니다.' : '알림을 켜지 못했습니다: ' + (c || e.message));
+  }
+}
+
 // 읽음 표시: 각 멤버의 lastRead(마지막으로 본 메시지 시각)보다 늦은 메시지는 '안 읽음'
 let readTimer = null, readPending = 0;
 function markRead() {
@@ -540,8 +824,23 @@ function renderMessages(forceBottom) {
       bubble = h('div', { class: 'bubble imgs n' + Math.min(n, 4) },
         ...imgs.map((g, i) => h('div', { class: 'gcell', 'data-i': i },
           h('img', { src: g.thumb || g.url, alt: '사진', loading: 'lazy', onload: () => { if (stick) list.scrollTop = list.scrollHeight; } }))));
+    } else if (msg.type === 'video') {
+      bubble = h('div', { class: 'bubble video' }, h('video', { src: msg.url, controls: true, preload: 'metadata', playsinline: true }));
+    } else if (msg.type === 'voice') {
+      bubble = h('div', { class: 'bubble voice' }, h('audio', { src: msg.url, controls: true, preload: 'metadata' }));
+    } else if (msg.type === 'file') {
+      bubble = h('a', { class: 'bubble file', href: msg.url, target: '_blank', rel: 'noopener', onclick: (e) => e.stopPropagation() },
+        h('span', { class: 'f-ic' }, ic('folder')), h('span', { class: 'f-txt' }, h('b', {}, msg.fileName || '파일'), h('span', { class: 'sub' }, fmtSize(msg.size))));
+    } else if (msg.type === 'poll') {
+      bubble = pollBubble(msg);
     } else if (msg.media) bubble = h('div', { class: 'bubble media' }, `[${msg.text}]`);
-    else bubble = h('div', { class: 'bubble' }, msg.text);
+    else bubble = h('div', { class: 'bubble' + ((msg.mentions || []).includes(me.id) ? ' at-me' : '') }, richText(msg.text || ''));
+    if (msg.replyTo) {
+      const q = h('div', { class: 'quote', onclick: (e) => { e.stopPropagation(); jumpTo(msg.replyTo.id); } }, h('b', {}, msg.replyTo.name + '에게 답장'), h('span', {}, msg.replyTo.text));
+      if (bubble.classList.contains('bubble') && !/img|imgs|video|poll/.test(bubble.className)) bubble.prepend(q);
+      else bubble = h('div', { class: 'stack' }, q, bubble);
+    }
+    const firstUrl = !msg.media && msg.type === 'text' && !msg.imported ? (msg.text || '').match(URL_RE)?.[0] : null;
     onLongPress(bubble, () => msgActions(msg, mine));
     onDoubleTap(bubble, () => emojiPicker(msg),
       msg.type === 'image' ? () => openViewer([{ url: msg.url, name: msg.name, createdAt: msg.createdAt }], 0)
@@ -549,14 +848,17 @@ function renderMessages(forceBottom) {
         const cell = e.target.closest('.gcell');
         openViewer(msg.images.map((g) => ({ url: g.url, name: msg.name, createdAt: msg.createdAt })), cell ? +cell.dataset.i : 0);
       } : null);
-    list.append(h('div', { class: 'row' + (mine ? ' mine' : '') + (cont ? ' cont' : '') },
-      !mine ? (cont ? h('div', { class: 'av sp' }) : avatar(memberById(author) || { name: msg.name })) : null,
+    const avEl = !mine ? (cont ? h('div', { class: 'av sp' }) : avatar(memberById(author) || { name: msg.name })) : null;
+    if (avEl && !cont && memberById(author)) avEl.addEventListener('click', () => openProfile(memberById(author)));
+    list.append(h('div', { class: 'row' + (mine ? ' mine' : '') + (cont ? ' cont' : ''), 'data-mid': msg.id },
+      avEl,
       h('div', { class: 'col' },
         !mine && !cont ? h('div', { class: 'who' }, memberById(author)?.name || msg.name) : null,
         h('div', { class: 'line' }, bubble, (() => {
           const n = unreadCount(msg, author);
           return n || showTime ? h('div', { class: 'meta' }, n ? h('span', { class: 'unread' }, n) : null, showTime ? h('time', {}, fmtTime(d)) : null) : null;
         })()),
+        firstUrl ? linkCard(firstUrl) : null,
         reactionChips(msg))));
   });
   list.scrollTop = anchor != null ? list.scrollHeight - anchor : stick ? list.scrollHeight : keep;
@@ -584,9 +886,11 @@ function emojiRow(msg) {
 }
 function emojiPicker(msg) { navigator.vibrate?.(8); sheet(null, [], emojiRow(msg)); }
 function msgActions(msg, mine) {
-  const mineR = (msg.reactions || {})[me.id];
   sheet(null, [
-    msg.type !== 'image' ? { label: '복사', run: () => navigator.clipboard?.writeText(msg.text).then(() => toast('복사했습니다')).catch(() => toast('복사할 수 없습니다')) } : null,
+    { label: '답장', run: () => setReply(msg) },
+    msg.type === 'text' && msg.text ? { label: '복사', run: () => navigator.clipboard?.writeText(msg.text).then(() => toast('복사했습니다')).catch(() => toast('복사할 수 없습니다')) } : null,
+    (msg.type === 'text' || msg.type === 'poll') ? { label: '공지로 올리기', run: () => api.setNotice(me, msg).then(() => toast('공지로 올렸습니다')).catch((e) => toast(errMsg(e))) } : null,
+    msg.type === 'poll' && mine && !msg.closed ? { label: '투표 마감', run: () => api.closePoll(msg.id).catch((e) => toast(errMsg(e))) } : null,
     msg.type === 'image' ? { label: '크게 보기', run: () => openViewer([{ url: msg.url, name: msg.name, createdAt: msg.createdAt }], 0) } : null,
     (mine || me.role === 'admin') ? { label: '삭제', danger: true, run: async () => { if (await ask('메시지를 삭제할까요?', '삭제')) { try { await api.deleteMessage(msg); } catch (e) { toast(errMsg(e)); } } } } : null,
   ], emojiRow(msg));
@@ -795,10 +1099,11 @@ function eventActions(e) {
 /* ───────── 멤버 ───────── */
 function memberRow(u, admin) {
   const bdToday = u.birth && u.birth.slice(5) === ymd(new Date()).slice(5);
-  return h('div', { class: 'item' }, avatar(u),
-    h('div', { class: 'it-main' },
+  return h('div', { class: 'item' }, h('button', { class: 'av-btn', 'aria-label': `${u.name} 프로필`, onclick: () => openProfile(u) }, avatar(u)),
+    h('div', { class: 'it-main', onclick: () => openProfile(u) },
       h('div', { class: 'it-name' }, u.name, u.role === 'admin' ? h('span', { class: 'tag' }, '관리자') : null, u.id === me.id ? h('span', { class: 'tag me' }, '나') : null, bdToday ? h('span', { class: 'tag bd' }, '오늘 생일') : null),
       h('div', { class: 'sub' }, h('span', { class: 'nw' }, fmtPhone(u.phone)), u.birth ? ' · ' : null, u.birth ? h('span', { class: 'nw' }, fmtBirth(u.birth)) : null),
+      u.bio ? h('div', { class: 'sub bio' }, u.bio) : null,
       admin && u.mustChangePw && u.status === 'approved' ? h('div', { class: 'sub tiny warn' }, '아직 첫 로그인 전') : null),
     u.id !== me.id && u.status === 'approved' ? h('a', { class: 'icon-btn call', href: 'tel:' + u.phone, 'aria-label': `${u.name}에게 전화` }, ic('phone')) : null,
     admin && u.id !== me.id ? h('button', { class: 'icon-btn', 'aria-label': '회원 메뉴', onclick: () => memberMenu(u) }, ic('more')) : null);
@@ -889,6 +1194,8 @@ async function decide(u, status) {
 }
 function meMenu() {
   sheet(me.name, [
+    { label: (me.fcmTokens || []).length && !me.muted ? '새 메시지 알림 끄기' : '새 메시지 알림 켜기', run: togglePush },
+    { label: '상태메시지 바꾸기', run: editBio },
     { label: '프로필 사진 바꾸기', run: () => pickPhoto(async (f) => { toast('사진을 올리는 중…'); try { await api.setPhoto(me.id, f, me.photoPath); toast('사진을 바꿨습니다'); } catch (e) { toast(errMsg(e)); } }) },
     { label: '글씨 크기', run: () => sheet('글씨 크기', ZOOMS.map(([l, z]) => ({ label: (getZoom() === z ? '✓ ' : '') + l, run: () => { applyZoom(z); fitViewport(); renderView(); } }))) },
     { label: '비밀번호 바꾸기', run: async () => {
