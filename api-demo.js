@@ -59,6 +59,7 @@ export async function createApi() {
     if (!f) { f = { id: 'chat-photos', name: '채팅방 사진', uid: me.id, owner: me.name, count: 0, cover: null, createdAt: Date.now() }; folders.push(f); photos[f.id] = []; }
     return f;
   };
+  let notice = null;
   const listeners = new Set();
   const emit = () => [...listeners].forEach(fn => fn());
   const watch = (fn) => { listeners.add(fn); setTimeout(fn, 0); return () => listeners.delete(fn); };
@@ -111,15 +112,33 @@ export async function createApi() {
       emit();
       return items.length;
     },
-    async sendText(me, text) { messages.push({ id: newId(), uid: me.id, name: me.name, type: 'text', text, createdAt: Date.now() }); emit(); },
-    async sendImage(me, file) {
-      const { full, thumb } = await prepareImage(file);
-      const id = newId(), url = URL.createObjectURL(full.blob), t = URL.createObjectURL(thumb.blob);
-      const f = dateFolder(me, Date.now());
-      messages.push({ id, uid: me.id, name: me.name, type: 'image', albumFid: f.id, url, thumb: t, w: full.w, h: full.h, createdAt: Date.now() });
-      photos[f.id].push({ id, uid: me.id, name: me.name, url, thumb: t, createdAt: Date.now() });
+    async sendText(me, text, extra = {}) { messages.push({ id: newId(), uid: me.id, name: me.name, type: 'text', text, ...extra, createdAt: Date.now() }); emit(); },
+    sendImage(me, file, extra) { return this.sendImages(me, [file], extra); },
+    async sendImages(me, files, extra = {}, onProgress) {
+      const imgs = [];
+      for (const file of files) { const { full, thumb } = await prepareImage(file); imgs.push({ url: URL.createObjectURL(full.blob), thumb: URL.createObjectURL(thumb.blob), w: full.w, h: full.h }); onProgress?.(imgs.length, files.length); }
+      const id = newId(), f = dateFolder(me, Date.now());
+      const body = imgs.length === 1 ? { type: 'image', ...imgs[0] } : { type: 'images', images: imgs };
+      messages.push({ id, uid: me.id, name: me.name, albumFid: f.id, ...body, ...extra, createdAt: Date.now() });
+      imgs.forEach((g, i) => photos[f.id].push({ id: imgs.length === 1 ? id : `${id}_${i}`, uid: me.id, name: me.name, url: g.url, thumb: g.thumb, createdAt: Date.now() }));
       syncFolder(f); emit();
     },
+    async sendFile(me, file, kind, extra = {}, meta = {}, onProgress) {
+      onProgress?.(file.size, file.size);
+      messages.push({ id: newId(), uid: me.id, name: me.name, type: kind, url: URL.createObjectURL(file), fileName: file.name, size: file.size, mime: file.type, ...meta, ...extra, createdAt: Date.now() }); emit();
+    },
+    async sendPoll(me, poll) { messages.push({ id: newId(), uid: me.id, name: me.name, type: 'poll', ...poll, votes: {}, createdAt: Date.now() }); emit(); },
+    async vote(id, uid, picks) { const m = messages.find(x => x.id === id); m.votes = { ...(m.votes || {}) }; if (picks && picks.length) m.votes[uid] = picks; else delete m.votes[uid]; emit(); },
+    async closePoll(id) { messages.find(x => x.id === id).closed = true; emit(); },
+    watchNotice(cb) { return watch(() => cb(notice ? { ...notice } : null)); },
+    async setNotice(me, msg) { notice = msg ? { msgId: msg.id, text: msg.text || msg.question || '', author: msg.name, by: me.name, createdAt: Date.now() } : null; emit(); },
+    async allMessages() { return [...messages].sort((a, b) => a.createdAt - b.createdAt); },
+    async linkPreview(url) {
+      const yt = url.match(/(?:youtu\.be\/|v=|shorts\/)([\w-]{11})/);
+      return yt ? { url, title: '유튜브 영상 (미리보기 예시)', description: '', image: `https://i.ytimg.com/vi/${yt[1]}/hqdefault.jpg`, siteName: 'YouTube' } : { url, title: '링크 미리보기 예시', description: url, image: '', siteName: new URL(url).hostname };
+    },
+    async enablePush() { const e = new Error('demo'); e.code = 'push/demo'; throw e; },
+    async setMuted(me, muted) { users.find(u => u.id === me.id).muted = muted; emit(); },
     async importKakaoPhotos(me, jobs, onProgress) {
       const total = jobs.reduce((n, j) => n + j.files.length, 0); let done = 0;
       for (const j of jobs) {
