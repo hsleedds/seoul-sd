@@ -561,7 +561,7 @@ async function uploadWithProgress(what, run) {
   } catch (e) { t.remove(); console.error(e); toast(errMsg(e)); }
 }
 
-/* ───────── 이모티콘 (희훈콘) ───────── */
+/* ───────── 이모티콘 (희모티콘) ───────── */
 const STICKER_PACKS = ['heehoon'];
 let stickerData = null;
 async function loadStickers() {
