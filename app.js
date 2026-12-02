@@ -108,6 +108,18 @@ function onLongPress(el, cb) {
   el.addEventListener('contextmenu', (e) => { e.preventDefault(); cancel(); fire(e); });
 }
 
+// 두 번 톡톡 누르기(더블탭). single은 한 번 누름(사진 크게 보기 등) — 두 번 누를 때는 실행하지 않음
+function onDoubleTap(el, cb, single) {
+  let last = 0, timer = null;
+  el.addEventListener('click', (e) => {
+    const now = Date.now();
+    if (now - last < 320) { clearTimeout(timer); last = 0; e.preventDefault(); cb(e); return; }
+    last = now;
+    if (single) { timer = setTimeout(() => single(e), 320); }
+  });
+  el.addEventListener('dblclick', (e) => e.preventDefault());
+}
+
 /* ───────── 팝업 ───────── */
 function sheet(title, actions, top) {
   const close = () => ov.remove();
@@ -496,11 +508,12 @@ function renderMessages(forceBottom) {
     let bubble;
     if (msg.type === 'image') {
       const ratio = msg.w && msg.h ? `aspect-ratio:${msg.w}/${msg.h}` : '';
-      bubble = h('button', { class: 'bubble img', onclick: () => openViewer([{ url: msg.url, name: msg.name, createdAt: msg.createdAt }], 0) },
+      bubble = h('button', { class: 'bubble img' },
         h('img', { src: msg.thumb || msg.url, alt: '사진', style: ratio, onload: () => { if (stick) list.scrollTop = list.scrollHeight; } }));
     } else if (msg.media) bubble = h('div', { class: 'bubble media' }, `[${msg.text}]`);
     else bubble = h('div', { class: 'bubble' }, msg.text);
     onLongPress(bubble, () => msgActions(msg, mine));
+    onDoubleTap(bubble, () => emojiPicker(msg), msg.type === 'image' ? () => openViewer([{ url: msg.url, name: msg.name, createdAt: msg.createdAt }], 0) : null);
     list.append(h('div', { class: 'row' + (mine ? ' mine' : '') + (cont ? ' cont' : '') },
       !mine ? (cont ? h('div', { class: 'av sp' }) : avatar(memberById(author) || { name: msg.name })) : null,
       h('div', { class: 'col' },
@@ -530,13 +543,18 @@ function reactionChips(msg) {
     onclick: () => toggleReaction(msg, e),
   }, e, h('span', {}, uids.length))));
 }
+function emojiRow(msg) {
+  const mineR = (msg.reactions || {})[me.id];
+  return (close) => h('div', { class: 'emoji-row' }, ...EMOJIS.map((e) => h('button', { class: 'emoji' + (mineR === e ? ' on' : ''), onclick: () => { close(); toggleReaction(msg, e); } }, e)));
+}
+function emojiPicker(msg) { navigator.vibrate?.(8); sheet(null, [], emojiRow(msg)); }
 function msgActions(msg, mine) {
   const mineR = (msg.reactions || {})[me.id];
   sheet(null, [
     msg.type !== 'image' ? { label: '복사', run: () => navigator.clipboard?.writeText(msg.text).then(() => toast('복사했습니다')).catch(() => toast('복사할 수 없습니다')) } : null,
     msg.type === 'image' ? { label: '크게 보기', run: () => openViewer([{ url: msg.url, name: msg.name, createdAt: msg.createdAt }], 0) } : null,
     (mine || me.role === 'admin') ? { label: '삭제', danger: true, run: async () => { if (await ask('메시지를 삭제할까요?', '삭제')) { try { await api.deleteMessage(msg); } catch (e) { toast(errMsg(e)); } } } } : null,
-  ], (close) => h('div', { class: 'emoji-row' }, ...EMOJIS.map((e) => h('button', { class: 'emoji' + (mineR === e ? ' on' : ''), onclick: () => { close(); toggleReaction(msg, e); } }, e))));
+  ], emojiRow(msg));
 }
 
 /* ───────── 사진첩 ───────── */
