@@ -1,0 +1,16 @@
+{
+  "name": "seoul-sd-functions",
+  "description": "서울치대 SD - Firebase Cloud Functions (푸시 알림, 링크 미리보기)",
+  "private": true,
+  "main": "index.js",
+  "engines": {
+    "node": "20"
+  },
+  "scripts": {
+    "deploy": "firebase deploy --only functions --project seoul-sd"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.6.0",
+    "firebase-functions": "^6.1.0"
+  }
+}
