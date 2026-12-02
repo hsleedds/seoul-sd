@@ -726,7 +726,7 @@ function memberForm(u) {
 }
 function pickPhoto(cb) { pickFile('image/*', cb); }
 function pickFile(accept, cb) {
-  const f = h('input', { type: 'file', accept, hidden: true, onchange: () => { const x = f.files[0]; f.remove(); if (x) cb(x); } });
+  const f = h('input', { type: 'file', accept: accept || null, hidden: true, onchange: () => { const x = f.files[0]; f.remove(); if (x) cb(x); } });
   document.body.append(f); // 아이폰은 화면에 붙어 있는 입력칸만 열 수 있음
   f.click();
 }
@@ -761,7 +761,7 @@ function meMenu() {
 /* ───────── 카카오톡 대화 가져오기 (관리자) ───────── */
 const fmtYmd = (t) => { const d = new Date(t); return `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`; };
 function importKakao() {
-  pickFile('.txt,text/plain', async (file) => {
+  pickFile('', async (file) => { // 카톡 파일은 확장자가 없을 때가 있어 모든 파일 허용
     let parsed;
     try { parsed = parseKakao(await file.text()); } catch (e) { console.error(e); toast('파일을 읽을 수 없습니다'); return; }
     if (!parsed.messages.length) {
