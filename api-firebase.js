@@ -51,6 +51,17 @@ export async function createApi(cfg) {
     return { id, url, thumb: thumbUrl, path, thumbPath, w: full.w, h: full.h };
   }
 
+  const CHAT_FOLDER = 'chat-photos';
+  async function ensureChatFolder(me) {
+    const fref = F.doc(db, 'folders', CHAT_FOLDER);
+    if (!(await F.getDoc(fref)).exists()) {
+      try {
+        await F.setDoc(fref, { name: '채팅방 사진', uid: me.id, owner: me.name, count: 0, cover: null, createdAt: F.serverTimestamp(), updatedAt: F.serverTimestamp() });
+      } catch (e) { logErr(e); } // 거의 동시에 다른 사람이 만든 경우
+    }
+    return fref;
+  }
+
   return {
     demo: false,
 
@@ -110,11 +121,20 @@ export async function createApi(cfg) {
     }),
     async sendImage(me, file) {
       const img = await storeImage('chat', me.id, file);
-      await F.addDoc(F.collection(db, 'messages'), {
+      const id = newId();
+      await F.setDoc(F.doc(db, 'messages', id), {
         uid: me.id, name: me.name, type: 'image',
         url: img.url, thumb: img.thumb, path: img.path, thumbPath: img.thumbPath, w: img.w, h: img.h,
         createdAt: F.serverTimestamp(),
       });
+      // 사진첩 "채팅방 사진" 폴더에도 자동으로 넣음 (파일은 채팅 것을 같이 씀)
+      try {
+        const fref = await ensureChatFolder(me);
+        await F.setDoc(F.doc(db, 'folders', CHAT_FOLDER, 'photos', id), {
+          uid: me.id, name: me.name, url: img.url, thumb: img.thumb, w: img.w, h: img.h, fromChat: true, createdAt: F.serverTimestamp(),
+        });
+        await F.updateDoc(fref, { count: F.increment(1), cover: img.thumb, updatedAt: F.serverTimestamp() });
+      } catch (e) { logErr(e); }
     },
     // 카카오톡에서 가져온 대화: 관리자 이름으로 저장하고 원래 보낸 사람은 fromUid/name에 기록
     async importMessages(me, items, onProgress) {
@@ -142,13 +162,10 @@ export async function createApi(cfg) {
       }
       return done;
     },
-    // 카톡 사진을 원래 대화 자리에 넣고, 사진첩 "카톡에서 가져온 사진" 폴더에도 넣음
+    // 카톡 사진을 원래 대화 자리에 넣고, 사진첩 "채팅방 사진" 폴더에도 넣음
     async importKakaoPhotos(me, jobs, onProgress) {
-      const fid = 'kakao-photos';
-      const fref = F.doc(db, 'folders', fid);
-      if (!(await F.getDoc(fref)).exists()) {
-        await F.setDoc(fref, { name: '카톡에서 가져온 사진', uid: me.id, owner: me.name, count: 0, cover: null, createdAt: F.serverTimestamp(), updatedAt: F.serverTimestamp() });
-      }
+      const fid = CHAT_FOLDER;
+      const fref = await ensureChatFolder(me);
       const total = jobs.reduce((n, j) => n + j.files.length, 0);
       let done = 0, added = 0;
       for (const j of jobs) {
@@ -167,10 +184,10 @@ export async function createApi(cfg) {
               const ts = F.Timestamp.fromMillis(j.ts + k);
               await F.setDoc(F.doc(db, 'messages', id), {
                 uid: me.id, fromUid: j.fromUid || null, name: j.displayName, kakaoName: j.kakaoName,
-                type: 'image', url: img.url, thumb: img.thumb, w: img.w, h: img.h, imported: true, createdAt: ts,
+                type: 'image', url: img.url, thumb: img.thumb, path: img.path, thumbPath: img.thumbPath, w: img.w, h: img.h, imported: true, createdAt: ts,
               });
               await F.setDoc(F.doc(db, 'folders', fid, 'photos', id), {
-                uid: me.id, name: j.displayName, url: img.url, thumb: img.thumb, path: img.path, thumbPath: img.thumbPath, w: img.w, h: img.h, createdAt: ts,
+                uid: me.id, name: j.displayName, url: img.url, thumb: img.thumb, w: img.w, h: img.h, fromChat: true, createdAt: ts,
               });
               await F.updateDoc(fref, { count: F.increment(1), cover: img.thumb, updatedAt: F.serverTimestamp() });
               added++;
@@ -183,6 +200,15 @@ export async function createApi(cfg) {
     },
     async deleteMessage(m) {
       await F.deleteDoc(F.doc(db, 'messages', m.id));
+      if (m.type === 'image') {
+        try {
+          const pref = F.doc(db, 'folders', CHAT_FOLDER, 'photos', m.id);
+          if ((await F.getDoc(pref)).exists()) {
+            await F.deleteDoc(pref);
+            await F.updateDoc(F.doc(db, 'folders', CHAT_FOLDER), { count: F.increment(-1), updatedAt: F.serverTimestamp() });
+          }
+        } catch (e) { logErr(e); }
+      }
       await rm(m.path); await rm(m.thumbPath);
     },
 

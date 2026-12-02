@@ -23,7 +23,7 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 button:disabled { opacity: .6; cursor: default; }
 input, textarea { font: inherit; font-size: 16px; } /* 16px 미만이면 아이폰이 확대함 */
 a { color: inherit; }
-#app { width: 100%; height: 100vh; height: var(--app-h, 100dvh); display: flex; flex-direction: column; overflow: hidden; max-width: 1100px; margin: 0 auto; background: var(--bg); position: relative; }
+#app { width: 100%; height: 100vh; height: calc(var(--app-h, 100dvh) / var(--z, 1)); display: flex; flex-direction: column; overflow: hidden; max-width: 1100px; margin: 0 auto; background: var(--bg); position: relative; }
 @media (min-width: 1101px) { body { background: #dfe4ec; } #app { box-shadow: 0 0 40px rgba(16, 44, 92, .12); } }
 /* 폴더블·태블릿: 글이 너무 길게 퍼지지 않게 가운데 정렬 */
 @media (min-width: 700px) { .pad { max-width: 820px; margin: 0 auto; } .msgs { padding-left: max(12px, calc(50% - 420px)); padding-right: max(12px, calc(50% - 420px)); } .composer { padding-left: max(10px, calc(50% - 420px)); padding-right: max(10px, calc(50% - 420px)); } }
@@ -288,3 +288,11 @@ img.mono { box-shadow: 0 1px 3px rgba(0, 0, 0, .25); }
 select.field.sel { width: 52%; flex: none; margin-top: 0; padding: 11px 12px; font-size: 15px; -webkit-appearance: none; appearance: none;
   background-image: linear-gradient(45deg, transparent 50%, #6b7584 50%), linear-gradient(135deg, #6b7584 50%, transparent 50%);
   background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 28px; }
+
+/* 읽음 표시 */
+.meta { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; flex: none; }
+.row.mine .meta { align-items: flex-end; }
+.unread { font-size: 11px; font-weight: 800; color: #d9a400; line-height: 1; }
+/* 사진첩 날짜 묶음 */
+.grid-day { grid-column: 1 / -1; padding: 16px 16px 6px; font-size: 14px; font-weight: 800; color: #4a5361; background: var(--bg); }
+.grid-day:first-child { padding-top: 4px; }

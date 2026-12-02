@@ -47,6 +47,11 @@ export async function createApi() {
     { id: 'e2', title: '송년 골프', date: dk(9), time: '07:30', place: '용평', memo: '', uid: 'u4', owner: '최현우' },
     { id: 'e3', title: '김도윤 딸 결혼식', date: dk(31), time: '12:00', place: '신라호텔', memo: '', uid: 'u2', owner: '김도윤' },
   ];
+  const chatFolder = (me) => {
+    let f = folders.find(x => x.id === 'chat-photos');
+    if (!f) { f = { id: 'chat-photos', name: '채팅방 사진', uid: me.id, owner: me.name, count: 0, cover: null, createdAt: Date.now() }; folders.push(f); photos[f.id] = []; }
+    return f;
+  };
   const listeners = new Set();
   const emit = () => [...listeners].forEach(fn => fn());
   const watch = (fn) => { listeners.add(fn); setTimeout(fn, 0); return () => listeners.delete(fn); };
@@ -102,12 +107,14 @@ export async function createApi() {
     async sendText(me, text) { messages.push({ id: newId(), uid: me.id, name: me.name, type: 'text', text, createdAt: Date.now() }); emit(); },
     async sendImage(me, file) {
       const { full, thumb } = await prepareImage(file);
-      messages.push({ id: newId(), uid: me.id, name: me.name, type: 'image', url: URL.createObjectURL(full.blob), thumb: URL.createObjectURL(thumb.blob), createdAt: Date.now() });
-      emit();
+      const id = newId(), url = URL.createObjectURL(full.blob), t = URL.createObjectURL(thumb.blob);
+      messages.push({ id, uid: me.id, name: me.name, type: 'image', url, thumb: t, w: full.w, h: full.h, createdAt: Date.now() });
+      const f = chatFolder(me);
+      photos[f.id].push({ id, uid: me.id, name: me.name, url, thumb: t, createdAt: Date.now() });
+      syncFolder(f); emit();
     },
     async importKakaoPhotos(me, jobs, onProgress) {
-      let f = folders.find(x => x.id === 'kakao-photos');
-      if (!f) { f = { id: 'kakao-photos', name: '카톡에서 가져온 사진', uid: me.id, owner: me.name, count: 0, cover: null, createdAt: Date.now() }; folders.push(f); photos[f.id] = []; }
+      const f = chatFolder(me);
       const total = jobs.reduce((n, j) => n + j.files.length, 0); let done = 0;
       for (const j of jobs) {
         if (j.deletePlaceholder) { const i = messages.findIndex(m => m.imported && m.media && m.createdAt === j.ts && m.kakaoName === j.kakaoName); if (i >= 0) messages.splice(i, 1); }
@@ -121,7 +128,11 @@ export async function createApi() {
       }
       emit(); return done;
     },
-    async deleteMessage(m) { const i = messages.findIndex(x => x.id === m.id); if (i >= 0) messages.splice(i, 1); emit(); },
+    async deleteMessage(m) {
+      const i = messages.findIndex(x => x.id === m.id); if (i >= 0) messages.splice(i, 1);
+      const f = folders.find(x => x.id === 'chat-photos'); if (f) { photos[f.id] = photos[f.id].filter(p => p.id !== m.id); syncFolder(f); }
+      emit();
+    },
 
     watchFolders(cb) { return watch(() => cb([...folders].sort((a, b) => b.createdAt - a.createdAt).map(f => ({ ...f })))); },
     async createFolder(me, name) { folders.push({ id: newId(), name, uid: me.id, owner: me.name, count: 0, cover: null, createdAt: Date.now() }); emit(); },

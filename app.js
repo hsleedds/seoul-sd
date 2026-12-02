@@ -214,15 +214,25 @@ function fitViewport() {
   if (window.scrollX || window.scrollY || (vv && (vv.offsetTop || vv.offsetLeft))) window.scrollTo(0, 0);
 }
 
+/* ───────── 글씨 크기 ───────── */
+const ZOOMS = [['보통', 1], ['크게', 1.15], ['아주 크게', 1.3]];
+function getZoom() { try { const z = parseFloat(localStorage.getItem('sd_zoom')); if (z) return z; } catch (e) { /* 저장 불가 */ } return 1.15; }
+function applyZoom(z) {
+  document.documentElement.style.setProperty('--z', String(z));
+  document.documentElement.style.zoom = String(z);
+  try { localStorage.setItem('sd_zoom', String(z)); } catch (e) { /* 저장 불가 */ }
+}
+
 /* ───────── 시작 ───────── */
 async function boot() {
   document.title = GROUP_NAME;
+  applyZoom(getZoom());
   fitViewport();
   window.visualViewport?.addEventListener('resize', fitViewport);
   window.visualViewport?.addEventListener('scroll', fitViewport);
   window.addEventListener('resize', fitViewport);
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPrompt = e; if (state.view === 'members' && shell) renderView(); });
-  document.addEventListener('visibilitychange', () => updateBadges());
+  document.addEventListener('visibilitychange', () => { updateBadges(); if (shell) markRead(); });
   renderSplash();
   try {
     const mod = DEMO ? await import('./api-demo.js') : await import('./api-firebase.js');
@@ -435,6 +445,20 @@ function renderChat(m) {
   m.append(h('div', { class: 'chat' }, list, form));
   renderMessages(true);
 }
+// 읽음 표시: 각 멤버의 lastRead(마지막으로 본 메시지 시각)보다 늦은 메시지는 '안 읽음'
+let readTimer = null, readPending = 0;
+function markRead() {
+  if (state.view !== 'chat' || document.visibilityState !== 'visible') return;
+  const last = state.messages.reduce((m, x) => Math.max(m, x.createdAt || 0), 0);
+  if (!last || last <= (me.lastRead || 0) || last <= readPending) return;
+  readPending = last;
+  clearTimeout(readTimer);
+  readTimer = setTimeout(() => { api.updateMember(me.id, { lastRead: readPending }).catch((e) => console.warn(e)); }, 1200);
+}
+function unreadCount(msg, author) {
+  if (msg.imported) return 0;
+  return state.members.filter((u) => u.status === 'approved' && u.id !== author && u.id !== me.id && !((u.lastRead || 0) >= (msg.createdAt || 0))).length;
+}
 function renderMessages(forceBottom) {
   const list = document.getElementById('msgs');
   if (!list) return;
@@ -478,9 +502,13 @@ function renderMessages(forceBottom) {
       !mine ? (cont ? h('div', { class: 'av sp' }) : avatar(memberById(author) || { name: msg.name })) : null,
       h('div', { class: 'col' },
         !mine && !cont ? h('div', { class: 'who' }, memberById(author)?.name || msg.name) : null,
-        h('div', { class: 'line' }, bubble, showTime ? h('time', {}, fmtTime(d)) : null))));
+        h('div', { class: 'line' }, bubble, (() => {
+          const n = unreadCount(msg, author);
+          return n || showTime ? h('div', { class: 'meta' }, n ? h('span', { class: 'unread' }, n) : null, showTime ? h('time', {}, fmtTime(d)) : null) : null;
+        })()))));
   });
   list.scrollTop = anchor != null ? list.scrollHeight - anchor : stick ? list.scrollHeight : keep;
+  markRead();
 }
 function msgActions(msg, mine) {
   sheet(null, [
@@ -546,7 +574,13 @@ function renderPhotoGrid() {
   if (!state.photos.length) { g.append(h('div', { class: 'empty small' }, h('p', { class: 'sub' }, '아직 사진이 없습니다'))); return; }
   const f = state.openFolder;
   const opts = { canDelete: (p) => p.uid === me.id || me.role === 'admin' || f.uid === me.id, onDelete: (p) => api.deletePhoto(f.id, p) };
-  state.photos.forEach((p, i) => g.append(h('button', { class: 'cell', onclick: () => openViewer(state.photos, i, opts) }, h('img', { src: p.thumb || p.url, alt: '', loading: 'lazy' }))));
+  let lastDay = '';
+  state.photos.forEach((p, i) => {
+    const d = new Date(p.createdAt || Date.now());
+    const k = dayKey(d);
+    if (k !== lastDay) { lastDay = k; g.append(h('div', { class: 'grid-day' }, `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 ${WD[d.getDay()]}요일`)); }
+    g.append(h('button', { class: 'cell', onclick: () => openViewer(state.photos, i, opts) }, h('img', { src: p.thumb || p.url, alt: '', loading: 'lazy' })));
+  });
 }
 async function upload(f, files) {
   const box = document.getElementById('uprog');
@@ -751,6 +785,7 @@ async function decide(u, status) {
 function meMenu() {
   sheet(me.name, [
     { label: '프로필 사진 바꾸기', run: () => pickPhoto(async (f) => { toast('사진을 올리는 중…'); try { await api.setPhoto(me.id, f, me.photoPath); toast('사진을 바꿨습니다'); } catch (e) { toast(errMsg(e)); } }) },
+    { label: '글씨 크기', run: () => sheet('글씨 크기', ZOOMS.map(([l, z]) => ({ label: (getZoom() === z ? '✓ ' : '') + l, run: () => { applyZoom(z); fitViewport(); renderView(); } }))) },
     { label: '비밀번호 바꾸기', run: async () => {
       const v = await dialog('비밀번호 바꾸기', [
         { type: 'password', placeholder: '지금 비밀번호', autocomplete: 'current-password', check: need('지금 비밀번호를 입력해 주세요') },
@@ -842,7 +877,7 @@ function kakaoDialog({ messages, names, photoFiles = [] }) {
   h('h3', {}, '카카오톡 대화 가져오기'),
   h('p', { class: 'sub dl-note' }, `${fmtYmd(messages[0].ts)} ~ ${fmtYmd(messages[messages.length - 1].ts)} · 메시지 ${messages.length.toLocaleString()}개`),
   since ? h('p', { class: 'sub dl-note' }, `지난번에 가져온 ${fmtYmd(since)} 이후의 새 메시지 ${todo.length.toLocaleString()}개만 가져옵니다.`) : null,
-  photoFiles.length ? h('p', { class: 'sub dl-note' }, `고른 사진 ${photoFiles.length}장 중 ${photoCount}장을 대화의 원래 자리와 사진첩 "카톡에서 가져온 사진" 폴더에 넣습니다.`) : null,
+  photoFiles.length ? h('p', { class: 'sub dl-note' }, `고른 사진 ${photoFiles.length}장 중 ${photoCount}장을 대화의 원래 자리와 사진첩 "채팅방 사진" 폴더에 넣습니다.`) : null,
   h('p', { class: 'sub dl-note' }, photoFiles.length ? '카톡 이름을 앱 멤버와 짝지어 주세요.' : '카톡 이름을 앱 멤버와 짝지어 주세요. 사진·이모티콘은 [사진]처럼 글자로 표시됩니다. 사진도 넣으려면 "모든 메시지 저장" 폴더의 대화 파일과 사진을 함께 고르세요.'),
   h('div', { class: 'map-list' }, ...selects.map((s) => h('div', { class: 'map-row' },
     h('div', { class: 'map-name' }, h('b', {}, s.name), h('span', { class: 'sub' }, ` ${s.count.toLocaleString()}개`)), s.sel))),
