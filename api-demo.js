@@ -1,5 +1,6 @@
 // 미리보기(데모) 모드: Firebase 없이 화면을 확인하기 위한 가짜 데이터. 새로고침하면 처음으로 돌아갑니다.
 import { prepareImage, newId } from './util.js';
+import { isMediaText } from './kakao.js';
 
 const art = (c1, c2, label) => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
   `<svg xmlns='http://www.w3.org/2000/svg' width='900' height='675'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='${c1}'/><stop offset='1' stop-color='${c2}'/></linearGradient></defs><rect width='900' height='675' fill='url(#g)'/><circle cx='700' cy='170' r='90' fill='rgba(255,255,255,.18)'/><path d='M0 520 L260 330 L450 470 L620 360 L900 560 L900 675 L0 675Z' fill='rgba(0,0,0,.18)'/><text x='44' y='620' font-family='sans-serif' font-size='38' fill='rgba(255,255,255,.9)'>${label}</text></svg>`);
@@ -89,7 +90,15 @@ export async function createApi() {
     async addEvent(me, data) { events.push({ id: newId(), ...data, uid: me.id, owner: me.name }); emit(); },
     async updateEvent(id, data) { Object.assign(events.find(e => e.id === id), data); emit(); },
     async deleteEvent(id) { const i = events.findIndex(e => e.id === id); if (i >= 0) events.splice(i, 1); emit(); },
-    watchMessages(cb) { return watch(() => cb(messages.slice())); },
+    watchMessages(cb, max = 300) { return watch(() => cb([...messages].sort((a, b) => a.createdAt - b.createdAt).slice(-max))); },
+    async importMessages(me, items, onProgress) {
+      for (let i = 0; i < items.length; i += 400) {
+        for (const x of items.slice(i, i + 400)) messages.push({ id: newId(), uid: me.id, fromUid: x.fromUid || null, name: x.displayName || x.name, kakaoName: x.name, type: 'text', text: x.text, media: isMediaText(x.text), imported: true, createdAt: x.ts });
+        await wait(120); onProgress(Math.min(items.length, i + 400), items.length);
+      }
+      emit();
+      return items.length;
+    },
     async sendText(me, text) { messages.push({ id: newId(), uid: me.id, name: me.name, type: 'text', text, createdAt: Date.now() }); emit(); },
     async sendImage(me, file) {
       const { full, thumb } = await prepareImage(file);
