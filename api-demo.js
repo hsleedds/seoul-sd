@@ -47,6 +47,13 @@ export async function createApi() {
     { id: 'e2', title: '송년 골프', date: dk(9), time: '07:30', place: '용평', memo: '', uid: 'u4', owner: '최현우' },
     { id: 'e3', title: '김도윤 딸 결혼식', date: dk(31), time: '12:00', place: '신라호텔', memo: '', uid: 'u2', owner: '김도윤' },
   ];
+  const dateFolder = (me, ms) => {
+    const t = new Date(ms), p2 = (n) => String(n).padStart(2, '0');
+    const key = `${t.getFullYear()}-${p2(t.getMonth() + 1)}-${p2(t.getDate())}`, id = 'd-' + key;
+    let f = folders.find(x => x.id === id);
+    if (!f) { f = { id, dateKey: key, name: `${t.getFullYear()}년 ${t.getMonth() + 1}월 ${t.getDate()}일`, uid: me.id, owner: me.name, count: 0, cover: null, createdAt: new Date(t.getFullYear(), t.getMonth(), t.getDate(), 12).getTime() }; folders.push(f); photos[id] = []; }
+    return f;
+  };
   const chatFolder = (me) => {
     let f = folders.find(x => x.id === 'chat-photos');
     if (!f) { f = { id: 'chat-photos', name: '채팅방 사진', uid: me.id, owner: me.name, count: 0, cover: null, createdAt: Date.now() }; folders.push(f); photos[f.id] = []; }
@@ -108,16 +115,16 @@ export async function createApi() {
     async sendImage(me, file) {
       const { full, thumb } = await prepareImage(file);
       const id = newId(), url = URL.createObjectURL(full.blob), t = URL.createObjectURL(thumb.blob);
-      messages.push({ id, uid: me.id, name: me.name, type: 'image', url, thumb: t, w: full.w, h: full.h, createdAt: Date.now() });
-      const f = chatFolder(me);
+      const f = dateFolder(me, Date.now());
+      messages.push({ id, uid: me.id, name: me.name, type: 'image', albumFid: f.id, url, thumb: t, w: full.w, h: full.h, createdAt: Date.now() });
       photos[f.id].push({ id, uid: me.id, name: me.name, url, thumb: t, createdAt: Date.now() });
       syncFolder(f); emit();
     },
     async importKakaoPhotos(me, jobs, onProgress) {
-      const f = chatFolder(me);
       const total = jobs.reduce((n, j) => n + j.files.length, 0); let done = 0;
       for (const j of jobs) {
         if (j.deletePlaceholder) { const i = messages.findIndex(m => m.imported && m.media && m.createdAt === j.ts && m.kakaoName === j.kakaoName); if (i >= 0) messages.splice(i, 1); }
+        const f = dateFolder(me, j.ts);
         for (let k = 0; k < j.files.length; k++) {
           const { full, thumb } = await prepareImage(j.files[k]);
           const url = URL.createObjectURL(full.blob), t = URL.createObjectURL(thumb.blob);
@@ -130,22 +137,23 @@ export async function createApi() {
     },
     async deleteMessage(m) {
       const i = messages.findIndex(x => x.id === m.id); if (i >= 0) messages.splice(i, 1);
-      const f = folders.find(x => x.id === 'chat-photos'); if (f) { photos[f.id] = photos[f.id].filter(p => p.id !== m.id); syncFolder(f); }
+      const f = folders.find(x => x.id === (m.albumFid || 'chat-photos')); if (f) { photos[f.id] = photos[f.id].filter(p => p.id !== m.id); syncFolder(f); }
       emit();
     },
 
+    async ensureDateFolder(me, ms) { const f = dateFolder(me, ms); emit(); return f.id; },
     watchFolders(cb) { return watch(() => cb([...folders].sort((a, b) => b.createdAt - a.createdAt).map(f => ({ ...f })))); },
-    async createFolder(me, name) { folders.push({ id: newId(), name, uid: me.id, owner: me.name, count: 0, cover: null, createdAt: Date.now() }); emit(); },
+    async createFolder(me, name, at) { const id = newId(); folders.push({ id, name, uid: me.id, owner: me.name, count: 0, cover: null, createdAt: at || Date.now() }); emit(); return id; },
     async renameFolder(id, name) { folders.find(f => f.id === id).name = name; emit(); },
     async deleteFolder(f) { const i = folders.findIndex(x => x.id === f.id); if (i >= 0) folders.splice(i, 1); delete photos[f.id]; emit(); },
     watchPhotos(fid, cb) { return watch(() => cb([...(photos[fid] || [])].sort((a, b) => b.createdAt - a.createdAt))); },
-    async uploadPhotos(me, fid, files, onProgress) {
+    async uploadPhotos(me, fid, files, onProgress, times) {
       let done = 0;
       for (const file of files) {
         let err = null;
         try {
           const { full, thumb } = await prepareImage(file);
-          (photos[fid] ||= []).push({ id: newId(), uid: me.id, name: me.name, url: URL.createObjectURL(full.blob), thumb: URL.createObjectURL(thumb.blob), createdAt: Date.now() });
+          (photos[fid] ||= []).push({ id: newId(), uid: me.id, name: me.name, url: URL.createObjectURL(full.blob), thumb: URL.createObjectURL(thumb.blob), createdAt: (times && times[done]) || Date.now() });
           syncFolder(folders.find(f => f.id === fid));
           emit();
         } catch (e) { err = e; }

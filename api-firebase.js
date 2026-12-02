@@ -51,7 +51,8 @@ export async function createApi(cfg) {
     return { id, url, thumb: thumbUrl, path, thumbPath, w: full.w, h: full.h };
   }
 
-  const CHAT_FOLDER = 'chat-photos';
+  const CHAT_FOLDER = 'chat-photos'; // 예전 버전에서 채팅 사진을 모으던 폴더
+  const dayKeyOf = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   async function ensureChatFolder(me) {
     const fref = F.doc(db, 'folders', CHAT_FOLDER);
     if (!(await F.getDoc(fref)).exists()) {
@@ -62,8 +63,27 @@ export async function createApi(cfg) {
     return fref;
   }
 
+  // 날짜 폴더: 날짜마다 하나(ID: d-2026-12-02). 누가 올리든 같은 날 사진은 이 폴더로 모임
+  async function ensureDateFolder(me, ms) {
+    const d = new Date(ms);
+    const p2 = (n) => String(n).padStart(2, '0');
+    const key = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+    const id = 'd-' + key;
+    const ref = F.doc(db, 'folders', id);
+    if (!(await F.getDoc(ref)).exists()) {
+      try {
+        await F.setDoc(ref, {
+          name: `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일`, dateKey: key, uid: me.id, owner: me.name, count: 0, cover: null,
+          createdAt: F.Timestamp.fromMillis(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12).getTime()), updatedAt: F.serverTimestamp(),
+        });
+      } catch (e) { logErr(e); } // 거의 동시에 다른 사람이 만든 경우
+    }
+    return id;
+  }
+
   return {
     demo: false,
+    ensureDateFolder,
 
     // ── 로그인 ──
     onAuth(cb) { return A.onAuthStateChanged(auth, (u) => cb(u ? { uid: u.uid, phone: (u.email || '').split('@')[0] } : null)); },
@@ -123,14 +143,15 @@ export async function createApi(cfg) {
       const img = await storeImage('chat', me.id, file);
       const id = newId();
       await F.setDoc(F.doc(db, 'messages', id), {
-        uid: me.id, name: me.name, type: 'image',
+        uid: me.id, name: me.name, type: 'image', albumFid: 'd-' + dayKeyOf(Date.now()),
         url: img.url, thumb: img.thumb, path: img.path, thumbPath: img.thumbPath, w: img.w, h: img.h,
         createdAt: F.serverTimestamp(),
       });
-      // 사진첩 "채팅방 사진" 폴더에도 자동으로 넣음 (파일은 채팅 것을 같이 씀)
+      // 사진첩의 오늘 날짜 폴더에도 자동으로 넣음 (파일은 채팅 것을 같이 씀)
       try {
-        const fref = await ensureChatFolder(me);
-        await F.setDoc(F.doc(db, 'folders', CHAT_FOLDER, 'photos', id), {
+        const fid = await ensureDateFolder(me, Date.now());
+        const fref = F.doc(db, 'folders', fid);
+        await F.setDoc(F.doc(db, 'folders', fid, 'photos', id), {
           uid: me.id, name: me.name, url: img.url, thumb: img.thumb, w: img.w, h: img.h, fromChat: true, createdAt: F.serverTimestamp(),
         });
         await F.updateDoc(fref, { count: F.increment(1), cover: img.thumb, updatedAt: F.serverTimestamp() });
@@ -164,8 +185,6 @@ export async function createApi(cfg) {
     },
     // 카톡 사진을 원래 대화 자리에 넣고, 사진첩 "채팅방 사진" 폴더에도 넣음
     async importKakaoPhotos(me, jobs, onProgress) {
-      const fid = CHAT_FOLDER;
-      const fref = await ensureChatFolder(me);
       const total = jobs.reduce((n, j) => n + j.files.length, 0);
       let done = 0, added = 0;
       for (const j of jobs) {
@@ -175,6 +194,8 @@ export async function createApi(cfg) {
             for (const d of s.docs) { const x = d.data(); if (x.imported && x.media && x.kakaoName === j.kakaoName) await F.deleteDoc(d.ref); }
           } catch (e) { logErr(e); }
         }
+        const fid = await ensureDateFolder(me, j.ts);
+        const fref = F.doc(db, 'folders', fid);
         for (let k = 0; k < j.files.length; k++) {
           const file = j.files[k];
           const id = 'kp' + file.name.replace(/\.[^.]+$/, '').slice(0, 40);
@@ -184,7 +205,7 @@ export async function createApi(cfg) {
               const ts = F.Timestamp.fromMillis(j.ts + k);
               await F.setDoc(F.doc(db, 'messages', id), {
                 uid: me.id, fromUid: j.fromUid || null, name: j.displayName, kakaoName: j.kakaoName,
-                type: 'image', url: img.url, thumb: img.thumb, path: img.path, thumbPath: img.thumbPath, w: img.w, h: img.h, imported: true, createdAt: ts,
+                type: 'image', albumFid: fid, url: img.url, thumb: img.thumb, path: img.path, thumbPath: img.thumbPath, w: img.w, h: img.h, imported: true, createdAt: ts,
               });
               await F.setDoc(F.doc(db, 'folders', fid, 'photos', id), {
                 uid: me.id, name: j.displayName, url: img.url, thumb: img.thumb, w: img.w, h: img.h, fromChat: true, createdAt: ts,
@@ -202,10 +223,11 @@ export async function createApi(cfg) {
       await F.deleteDoc(F.doc(db, 'messages', m.id));
       if (m.type === 'image') {
         try {
-          const pref = F.doc(db, 'folders', CHAT_FOLDER, 'photos', m.id);
+          const afid = m.albumFid || CHAT_FOLDER;
+          const pref = F.doc(db, 'folders', afid, 'photos', m.id);
           if ((await F.getDoc(pref)).exists()) {
             await F.deleteDoc(pref);
-            await F.updateDoc(F.doc(db, 'folders', CHAT_FOLDER), { count: F.increment(-1), updatedAt: F.serverTimestamp() });
+            await F.updateDoc(F.doc(db, 'folders', afid), { count: F.increment(-1), updatedAt: F.serverTimestamp() });
           }
         } catch (e) { logErr(e); }
       }
@@ -226,10 +248,13 @@ export async function createApi(cfg) {
       const q = F.query(F.collection(db, 'folders'), F.orderBy('createdAt', 'desc'));
       return F.onSnapshot(q, (s) => cb(s.docs.map(mapDoc)), logErr);
     },
-    createFolder: (me, name) => F.addDoc(F.collection(db, 'folders'), {
-      name, uid: me.id, owner: me.name, count: 0, cover: null,
-      createdAt: F.serverTimestamp(), updatedAt: F.serverTimestamp(),
-    }),
+    async createFolder(me, name, at) {
+      const ref = await F.addDoc(F.collection(db, 'folders'), {
+        name, uid: me.id, owner: me.name, count: 0, cover: null,
+        createdAt: at ? F.Timestamp.fromMillis(at) : F.serverTimestamp(), updatedAt: F.serverTimestamp(),
+      });
+      return ref.id;
+    },
     renameFolder: (id, name) => F.updateDoc(F.doc(db, 'folders', id), { name }),
     async deleteFolder(f) {
       const s = await F.getDocs(F.collection(db, 'folders', f.id, 'photos'));
@@ -244,7 +269,7 @@ export async function createApi(cfg) {
       const q = F.query(F.collection(db, 'folders', fid, 'photos'), F.orderBy('createdAt', 'desc'));
       return F.onSnapshot(q, (s) => cb(s.docs.map(mapDoc)), logErr);
     },
-    async uploadPhotos(me, fid, files, onProgress) {
+    async uploadPhotos(me, fid, files, onProgress, times) {
       let done = 0;
       for (const file of files) {
         let err = null;
@@ -253,7 +278,7 @@ export async function createApi(cfg) {
           await F.setDoc(F.doc(db, 'folders', fid, 'photos', img.id), {
             uid: me.id, name: me.name, url: img.url, thumb: img.thumb,
             path: img.path, thumbPath: img.thumbPath, w: img.w, h: img.h,
-            createdAt: F.serverTimestamp(),
+            createdAt: times && times[done] ? F.Timestamp.fromMillis(times[done]) : F.serverTimestamp(),
           });
           await F.updateDoc(F.doc(db, 'folders', fid), {
             count: F.increment(1), cover: img.thumb, updatedAt: F.serverTimestamp(),
